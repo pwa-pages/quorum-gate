@@ -71,11 +71,13 @@ jobs:
         run: |
           cp apps/gateway/package.json dist/apps/gateway/
           cp apps/gateway/cli.cjs dist/apps/gateway/
+          cp apps/gateway/README.md dist/apps/gateway/
 
       - name: Prepare dashboard package
         run: |
           cp apps/dashboard/package.json dist/apps/dashboard/
           cp apps/dashboard/server.cjs dist/apps/dashboard/
+          cp apps/dashboard/README.md dist/apps/dashboard/
 
       - name: Set gateway version
         working-directory: dist/apps/gateway
