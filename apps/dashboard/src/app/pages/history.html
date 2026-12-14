@@ -149,137 +149,79 @@
       }
     </section>
   </section>
-  } @else if (selectedArchivedDiagnostic(); as diagnostic) {
-  <section class="verification-detail archived-diagnostic">
-    <button type="button" class="button secondary" (click)="closeDetails()">
-      Back to history
-    </button>
-    <h3>Archived failure diagnostic #{{ diagnostic.id }}</h3>
-    <p><time>{{ diagnostic.timestamp | date: 'medium' }}</time></p>
-    <p class="muted">
-      Verification history has expired. Request counts and verification details
-      are not available for this archived diagnostic.
-    </p>
-    <section
-      class="response-diagnostics"
-      aria-label="Archived response diagnostics"
-    >
-      <h4>Response diagnostics</h4>
-      @if (diagnosticsLoading()) {
-      <p>Loading diagnostics…</p>
-      } @else if (diagnosticsError()) {
-      <p class="notice error" role="alert">
-        Failed to load diagnostics: {{ diagnosticsError() }}
-      </p>
-      } @else if (diagnostics()) { @if (copyError()) {
-      <p class="notice error" role="alert">{{ copyError() }}</p>
-      }
-      <details class="diagnostic-disclosure">
-        <summary>Diagnostics JSON</summary>
-        <div class="diagnostic-content">
-          <button
-            type="button"
-            class="button secondary"
-            (click)="copyJson(diagnosticsJson())"
-          >
-            Copy JSON
-          </button>
-          <pre class="agreed-json">{{ diagnosticsJson() }}</pre>
-        </div>
-      </details>
-      } @else if (diagnosticsStatus() === 'expired') {
-      <p>Archived response diagnostics have expired.</p>
-      } @else {
-      <p>Archived response diagnostics are unavailable.</p>
-      }
-    </section>
-  </section>
   } @else {
-  <section
-    class="archived-diagnostics"
-    aria-labelledby="archived-diagnostics-heading"
-  >
-    <h3 id="archived-diagnostics-heading">Archived failure diagnostics</h3>
-    @if (archivedDiagnosticsLoading()) {
-    <p>Loading archived diagnostics…</p>
-    } @else if (archivedDiagnosticsError()) {
-    <p class="notice error" role="alert">
-      Failed to load archived diagnostics: {{ archivedDiagnosticsError() }}
-    </p>
-    <button
-      type="button"
-      class="button secondary"
-      [disabled]="archivedDiagnosticsLoading()"
-      (click)="retryArchivedDiagnostics()"
-    >
-      Retry
-    </button>
-    } @else if (archivedDiagnostics().length > 0) {
-    <div
-      class="table-wrap"
-      role="region"
-      aria-label="Archived failure diagnostics"
-      tabindex="0"
-    >
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th scope="col">Archived diagnostic</th>
-            <th scope="col">Time</th>
-            <th scope="col">Details</th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (diagnostic of archivedDiagnostics(); track diagnostic.id) {
-          <tr>
-            <td>#{{ diagnostic.id }}</td>
-            <td><time>{{ diagnostic.timestamp | date: 'medium' }}</time></td>
-            <td>
-              <button
-                type="button"
-                class="button secondary"
-                (click)="showArchivedDetails(diagnostic)"
-              >
-                View diagnostic
-              </button>
-            </td>
-          </tr>
-          }
-        </tbody>
-      </table>
-    </div>
-    @if (archivedDiagnosticsMoreError()) {
-    <p class="notice error" role="alert">
-      Failed to load more archived diagnostics: {{
-      archivedDiagnosticsMoreError() }}
-    </p>
-    } @if (archivedDiagnosticsHasMore()) {
-    <button
-      type="button"
-      class="button secondary"
-      [disabled]="archivedDiagnosticsLoadingMore()"
-      (click)="loadMoreArchivedDiagnostics()"
-    >
-      {{ archivedDiagnosticsLoadingMore() ? 'Loading…' : 'Load more archived
-      diagnostics' }}
-    </button>
-    } } @else {
-    <p class="muted">No archived failure diagnostics.</p>
+  <div class="history-filters">
+    <label
+      >Listener
+      <select
+        #listenerFilter
+        [value]="listener.id"
+        (change)="selectListener(listenerFilter.value)"
+      >
+        @for (item of listeners(); track item.id) {
+        <option [value]="item.id">{{ item.name }}</option>
+        }
+      </select>
+    </label>
+    <label
+      >Outcome
+      <select
+        id="outcome-filter"
+        #outcome
+        [value]="outcomeFilter()"
+        (change)="outcomeFilter.set(outcome.value); resetHistory()"
+      >
+        <option value="all">All outcomes</option>
+        <option value="success">Quorum met</option>
+        <option value="failed">Quorum failed</option>
+        <option value="rejected">Rejected</option>
+      </select>
+    </label>
+    <label
+      >RPC method
+      <input
+        type="text"
+        #method
+        [value]="methodFilter()"
+        (change)="methodFilter.set(method.value); resetHistory()"
+        placeholder="All methods"
+      />
+    </label>
+    <label
+      >From
+      <input
+        type="datetime-local"
+        #since
+        [value]="sinceFilter()"
+        (change)="sinceFilter.set(since.value); resetHistory()"
+      />
+    </label>
+    <label
+      >To
+      <input
+        type="datetime-local"
+        #until
+        [value]="untilFilter()"
+        (change)="untilFilter.set(until.value); resetHistory()"
+      />
+    </label>
+  </div>
+  <div class="history-actions">
+    @if (newRecords()) {
+    <span role="status">New records are available.</span>
     }
-  </section>
-  <label for="outcome-filter">Outcome</label>
-  <select
-    id="outcome-filter"
-    #outcome
-    (change)="outcomeFilter.set(outcome.value)"
-  >
-    <option value="all">All outcomes</option>
-    <option value="success">Quorum met</option>
-    <option value="failed">Quorum failed</option>
-    <option value="rejected">Rejected</option>
-  </select>
+    <button type="button" class="button secondary" (click)="returnToLatest()">
+      Return to latest
+    </button>
+  </div>
+  @if (historyError()) {
+  <p class="notice error" role="alert">
+    Failed to load history: {{ historyError() }}
+  </p>
+  }
   <div
-    class="table-wrap"
+    #historyContainer
+    class="table-wrap history-table"
     role="region"
     aria-label="Request history"
     tabindex="0"
@@ -295,8 +237,8 @@
         </tr>
       </thead>
       <tbody>
-        @for (record of filteredHistory(); track record.id) {
-        <tr>
+        @for (record of history(); track record.id) {
+        <tr [attr.data-record-id]="record.id">
           <td>
             <span
               class="status"
@@ -332,7 +274,13 @@
       </tbody>
     </table>
   </div>
-  }
+  @if (historyLoading()) {
+  <p role="status">Loading history…</p>
+  } @else if (nextCursor() !== null) {
+  <button type="button" class="button secondary" (click)="loadMoreHistory()">
+    Load older records
+  </button>
+  } }
 </section>
 
 } @else if (error()) { <a routerLink="/">Back to listeners</a> }

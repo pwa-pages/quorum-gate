@@ -1,5 +1,33 @@
 @use '../theme' as *;
 
+.history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.history-filters label {
+  display: grid;
+  gap: 4px;
+}
+
+.history-actions {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 0;
+  background: $surface;
+}
+
+.history-table {
+  margin-top: 12px;
+}
+
 .response-diagnostics {
   margin-top: 24px;
   padding-top: 4px;

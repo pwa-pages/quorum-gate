@@ -6,7 +6,7 @@ import {
 } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { Observable, Subject, of, throwError } from 'rxjs';
+import { map, Observable, Subject, of, throwError } from 'rxjs';
 import type { ListenerSummary } from '@quorum-gate/shared-types';
 import { appRoutes } from '../app.routes';
 import { GatewayApi } from '../gateway-api';
@@ -42,6 +42,7 @@ describe('routed dashboard', () => {
     blockchains: jest.Mock;
     health: jest.Mock;
     monitoring: jest.Mock;
+    historyPage: jest.Mock;
     performance: jest.Mock;
     diagnostics: jest.Mock;
     archivedDiagnostics: jest.Mock;
@@ -58,6 +59,8 @@ describe('routed dashboard', () => {
 
   beforeEach(() => {
     sessionStorage.clear();
+    jest.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    jest.spyOn(window, 'scrollBy').mockImplementation(() => undefined);
     api = {
       token: '',
       listeners: jest.fn(() => of([listener('one'), listener('two')])),
@@ -74,6 +77,16 @@ describe('routed dashboard', () => {
             averageLatencyMs: 10,
           },
         }),
+      ),
+      historyPage: jest.fn(() =>
+        api.monitoring.mock.results[
+          api.monitoring.mock.results.length - 1
+        ].value.pipe(
+          map((monitoring: { history: unknown[] }) => ({
+            records: monitoring.history,
+            nextCursor: null,
+          })),
+        ),
       ),
       performance: jest.fn(() =>
         throwError(() => ({
@@ -99,6 +112,10 @@ describe('routed dashboard', () => {
     });
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   function start(url: string): HTMLElement {
     void RouterTestingHarness.create().then((value) => {
       harness = value;
@@ -115,6 +132,142 @@ describe('routed dashboard', () => {
     flushMicrotasks();
     harness.detectChanges();
   }
+
+  it('pages history once, preserves older results during refresh, and resets filters', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    const record = (id: number) => ({
+      id,
+      listenerId: 'one',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      success: false,
+      outcome: 'failed',
+      method: 'eth_call',
+      agreeingProviders: 0,
+      totalProviders: 1,
+      durationMs: 1,
+      timedOutProviders: 0,
+      disagreements: 0,
+      details: null,
+    });
+    const older = new Subject<{
+      records: ReturnType<typeof record>[];
+      nextCursor: number | null;
+    }>();
+    let latest = 300;
+    api.historyPage.mockImplementation((_id, filter, before) => {
+      if (before) {
+        return older;
+      }
+      return of({
+        records: [record(filter.outcome === 'success' ? 100 : latest)],
+        nextCursor: filter.outcome ? null : 300,
+      });
+    });
+    const element = start('/listeners/one/history');
+    const region = element.querySelector<HTMLElement>(
+      '.history-table',
+    ) as HTMLElement;
+    const rect = {
+      x: 0,
+      y: -700,
+      top: -700,
+      bottom: window.innerHeight + 100,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 1500,
+      toJSON: () => ({}),
+    };
+    jest.spyOn(region, 'getBoundingClientRect').mockReturnValue(rect);
+    jest.replaceProperty(window, 'scrollY', 700);
+    window.dispatchEvent(new Event('scroll'));
+    window.dispatchEvent(new Event('scroll'));
+    expect(
+      api.historyPage.mock.calls.filter((call) => call[2] === 300),
+    ).toHaveLength(1);
+    older.next({ records: [record(200)], nextCursor: null });
+    older.complete();
+    harness.detectChanges();
+    latest = 301;
+    tick(8000);
+    harness.detectChanges();
+    expect(element.textContent).toContain('New records are available');
+    expect(region.querySelector('[data-record-id="300"]')).not.toBeNull();
+    expect(region.querySelector('[data-record-id="200"]')).not.toBeNull();
+    expect(window.scrollY).toBe(700);
+    expect(window.scrollTo).not.toHaveBeenCalled();
+    click(element, 'View details');
+    click(element, 'Back to history');
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 700);
+    const select = element.querySelector<HTMLSelectElement>(
+      '#outcome-filter',
+    ) as HTMLSelectElement;
+    select.value = 'success';
+    select.dispatchEvent(new Event('change'));
+    harness.detectChanges();
+    expect(api.historyPage).toHaveBeenLastCalledWith(
+      'one',
+      { outcome: 'success' },
+      undefined,
+    );
+    expect(element.querySelector('[data-record-id="100"]')).not.toBeNull();
+    expect(element.textContent).not.toContain('New records are available');
+    harness.fixture.destroy();
+  }));
+
+  it('bounds the rendered history window and stops at the last page', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    api.historyPage.mockImplementation((_id, _filter, before?: number) => {
+      const top = before === undefined ? 600 : before - 1;
+      const records = Array.from({ length: 100 }, (_, index) => ({
+        id: top - index,
+        listenerId: 'one',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        success: true,
+        agreeingProviders: 1,
+        totalProviders: 1,
+        durationMs: 1,
+        timedOutProviders: 0,
+        disagreements: 0,
+        details: null,
+      }));
+      return of({ records, nextCursor: top > 100 ? top - 99 : null });
+    });
+    const element = start('/listeners/one/history');
+    for (let page = 1; page < 5; page++) {
+      click(element, 'Load older records');
+    }
+    const anchor = element.querySelector<HTMLElement>('[data-record-id="500"]');
+    expect(anchor).not.toBeNull();
+    const anchorRect = {
+      x: 0,
+      y: 100,
+      top: 100,
+      bottom: 120,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 20,
+      toJSON: () => ({}),
+    };
+    if (anchor) {
+      jest
+        .spyOn(anchor, 'getBoundingClientRect')
+        .mockReturnValueOnce(anchorRect)
+        .mockReturnValue({ ...anchorRect, top: 30 });
+    }
+    click(element, 'Load older records');
+    expect(window.scrollBy).toHaveBeenCalledWith(0, -70);
+    expect(element.querySelectorAll('[data-record-id]')).toHaveLength(500);
+    expect(element.querySelector('[data-record-id="600"]')).toBeNull();
+    expect(element.querySelector('[data-record-id="1"]')).not.toBeNull();
+    expect(api.historyPage).toHaveBeenCalledTimes(6);
+    expect(element.textContent).not.toContain('Load older records');
+    click(element, 'Return to latest');
+    expect(element.querySelectorAll('[data-record-id]')).toHaveLength(100);
+    expect(element.querySelector('[data-record-id="600"]')).not.toBeNull();
+    harness.fixture.destroy();
+  }));
   function click(element: HTMLElement, text: string): void {
     const button = Array.from(element.querySelectorAll('button')).find(
       (item) => item.textContent?.trim() === text,
@@ -151,10 +304,19 @@ describe('routed dashboard', () => {
   it('requests persistent performance with the selected resolution and range', fakeAsync(() => {
     sessionStorage.setItem('quorumgate-api-token', 'test-token');
     const element = start('/listeners/one/performance');
-    expect(api.performance).toHaveBeenLastCalledWith('one', 1000, undefined, undefined);
-    expect(element.textContent).toContain('Performance query exceeds the result limit');
+    expect(api.performance).toHaveBeenLastCalledWith(
+      'one',
+      1000,
+      undefined,
+      undefined,
+    );
+    expect(element.textContent).toContain(
+      'Performance query exceeds the result limit',
+    );
 
-    const resolution = element.querySelector<HTMLSelectElement>('#performance-granularity');
+    const resolution = element.querySelector<HTMLSelectElement>(
+      '#performance-granularity',
+    );
     expect(resolution).not.toBeNull();
     if (!resolution) {
       throw new Error('Missing performance resolution selector');
@@ -163,9 +325,16 @@ describe('routed dashboard', () => {
     resolution.dispatchEvent(new Event('change'));
     tick(0);
     harness.detectChanges();
-    expect(api.performance).toHaveBeenLastCalledWith('one', 1000, 'hourly', undefined);
+    expect(api.performance).toHaveBeenLastCalledWith(
+      'one',
+      1000,
+      'hourly',
+      undefined,
+    );
 
-    const range = element.querySelector<HTMLSelectElement>('#performance-window');
+    const range = element.querySelector<HTMLSelectElement>(
+      '#performance-window',
+    );
     expect(range).not.toBeNull();
     if (!range) {
       throw new Error('Missing performance range selector');
@@ -173,7 +342,12 @@ describe('routed dashboard', () => {
     range.value = '7';
     range.dispatchEvent(new Event('change'));
     tick(0);
-    expect(api.performance).toHaveBeenLastCalledWith('one', 1000, 'hourly', expect.any(Number));
+    expect(api.performance).toHaveBeenLastCalledWith(
+      'one',
+      1000,
+      'hourly',
+      expect.any(Number),
+    );
     navigate('/');
   }));
 
@@ -541,9 +715,9 @@ describe('routed dashboard', () => {
       'Listener two',
     );
     expect(element.querySelector('.monitoring')?.textContent).toContain('7');
-    expect(element.querySelector('.monitoring')?.textContent).not.toContain(
-      'Listener one',
-    );
+    expect(
+      element.querySelector('.section-heading')?.textContent,
+    ).not.toContain('Listener one');
     harness.fixture.destroy();
   }));
 
@@ -897,179 +1071,14 @@ describe('routed dashboard', () => {
     harness.fixture.destroy();
   }));
 
-  it('lists archived failure diagnostics without inventing verification details and supports compact and legacy entries', fakeAsync(() => {
+  it('does not display or request archived diagnostics', fakeAsync(() => {
     sessionStorage.setItem('quorumgate-api-token', 'test-token');
-    api.listeners.mockReturnValue(of([listener('one')]));
-    api.monitoring.mockReturnValue(of({ history: [], statistics: null }));
-    api.archivedDiagnostics.mockReturnValue(
-      of([
-        { id: 21, timestamp: '2026-06-01T10:00:00Z' },
-        { id: 20, timestamp: '2026-05-30T10:00:00Z' },
-      ]),
-    );
-    api.diagnostics
-      .mockReturnValueOnce(
-        of({
-          diagnostics: {
-            format: 'quorumgate-compact-v1',
-            endpoints: [{ endpointId: 'node', state: 'completed', group: 1 }],
-            differences: [],
-            payloadsOmitted: true,
-            truncated: false,
-          },
-          status: 'available',
-        }),
-      )
-      .mockReturnValueOnce(
-        of({
-          diagnostics: {
-            endpoints: [
-              {
-                endpointId: 'node',
-                state: 'completed',
-                group: 1,
-                original: '{"result":"legacy"}',
-                normalized: '{"result":"legacy"}',
-              },
-            ],
-          },
-          status: 'available',
-        }),
-      );
-
     const element = start('/listeners/one/history');
-    expect(api.archivedDiagnostics).toHaveBeenCalledWith('one');
-    expect(element.textContent).toContain('Archived failure diagnostics');
-    expect(element.textContent).toContain('#21');
-    expect(element.textContent).toContain('#20');
-    click(element, 'View diagnostic');
-    expect(api.diagnostics).toHaveBeenCalledWith('one', 21);
-    expect(element.textContent).toContain('Verification history has expired');
-    expect(element.textContent).not.toContain('providers agree');
-    expect(element.textContent).not.toContain('Successful quorum');
-    expect(element.textContent).toContain('quorumgate-compact-v1');
-    click(element, 'Back to history');
-
-    const secondArchivedRow = element.querySelectorAll<HTMLTableRowElement>(
-      '[aria-label="Archived failure diagnostics"] tbody tr',
-    )[1];
-    secondArchivedRow
-      .querySelector('button')
-      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    flushMicrotasks();
-    tick(0);
-    harness.detectChanges();
-    expect(api.diagnostics).toHaveBeenCalledWith('one', 20);
-    expect(element.textContent).toContain('legacy');
-    harness.fixture.destroy();
-  }));
-
-  it('shows archived diagnostic list loading and API errors', fakeAsync(() => {
-    sessionStorage.setItem('quorumgate-api-token', 'test-token');
-    api.listeners.mockReturnValue(of([listener('one')]));
-    api.monitoring.mockReturnValue(of({ history: [], statistics: null }));
-    api.archivedDiagnostics.mockReturnValue(
-      throwError(() => new Error('Archive unavailable')),
-    );
-
-    const element = start('/listeners/one/history');
-
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      'Failed to load archived diagnostics: Archive unavailable',
-    );
-    harness.fixture.destroy();
-  }));
-
-  it('paginates archived diagnostics with the oldest ID without disturbing history', fakeAsync(() => {
-    sessionStorage.setItem('quorumgate-api-token', 'test-token');
-    api.listeners.mockReturnValue(of([listener('one')]));
-    api.monitoring.mockReturnValue(
-      of({
-        history: [
-          {
-            id: 8,
-            listenerId: 'one',
-            timestamp: '2026-06-01T10:00:00Z',
-            success: false,
-            agreeingProviders: 1,
-            totalProviders: 2,
-            durationMs: 10,
-            timedOutProviders: 0,
-            disagreements: 0,
-            details: null,
-          },
-        ],
-        statistics: null,
-      }),
-    );
-    api.archivedDiagnostics
-      .mockReturnValueOnce(
-        of(
-          Array.from({ length: 100 }, (_, index) => ({
-            id: 500 - index,
-            timestamp: '2026-06-01T10:00:00Z',
-          })),
-        ),
-      )
-      .mockReturnValueOnce(
-        of(
-          Array.from({ length: 100 }, (_, index) => ({
-            id: 400 - index,
-            timestamp: '2026-05-01T10:00:00Z',
-          })),
-        ),
-      );
-
-    const element = start('/listeners/one/history');
-    expect(api.archivedDiagnostics).toHaveBeenNthCalledWith(1, 'one');
-    expect(
-      element.querySelectorAll(
-        '[aria-label="Archived failure diagnostics"] tbody tr',
-      ),
-    ).toHaveLength(100);
-    expect(element.textContent).toContain('Request history');
-
-    click(element, 'Load more archived diagnostics');
-
-    expect(api.archivedDiagnostics).toHaveBeenNthCalledWith(2, 'one', 401);
-    expect(
-      element.querySelectorAll(
-        '[aria-label="Archived failure diagnostics"] tbody tr',
-      ),
-    ).toHaveLength(200);
-    expect(element.textContent).toContain('Quorum failed');
-    harness.fixture.destroy();
-  }));
-
-  it('reports load-more failures separately and keeps the first archived page', fakeAsync(() => {
-    sessionStorage.setItem('quorumgate-api-token', 'test-token');
-    api.listeners.mockReturnValue(of([listener('one')]));
-    api.monitoring.mockReturnValue(of({ history: [], statistics: null }));
-    api.archivedDiagnostics
-      .mockReturnValueOnce(
-        of(
-          Array.from({ length: 100 }, (_, index) => ({
-            id: 200 - index,
-            timestamp: '2026-06-01T10:00:00Z',
-          })),
-        ),
-      )
-      .mockReturnValueOnce(
-        throwError(() => new Error('Next page unavailable')),
-      );
-
-    const element = start('/listeners/one/history');
-    click(element, 'Load more archived diagnostics');
-
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      'Failed to load more archived diagnostics: Next page unavailable',
-    );
-    expect(
-      element.querySelectorAll(
-        '[aria-label="Archived failure diagnostics"] tbody tr',
-      ),
-    ).toHaveLength(100);
-    expect(element.textContent).toContain('No requests match this filter');
+    expect(element.textContent).not.toContain('Archived failure diagnostics');
+    expect(element.textContent).not.toContain('Show archived diagnostics');
+    expect(api.archivedDiagnostics).not.toHaveBeenCalled();
+    tick(8000);
+    expect(api.archivedDiagnostics).not.toHaveBeenCalled();
     harness.fixture.destroy();
   }));
 

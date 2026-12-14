@@ -201,6 +201,78 @@ describe('in-memory monitoring store', () => {
 });
 
 describe('monitoring API integration', () => {
+  it('exposes validated filtered cursor pages for an in-memory listener', async () => {
+    const repository = new GatewayRepository(':memory:');
+    const monitoringStore = new InMemoryMonitoringStore();
+    repository.saveListeners([
+      {
+        id: 'listener',
+        slug: 'listener',
+        name: 'Listener',
+        blockchain: 'bsc',
+        enabled: true,
+        quorum: 1,
+        timeoutMs: 1000,
+        endpoints: [],
+      },
+    ]);
+    for (let index = 0; index < 205; index++) {
+      monitoringStore.record(
+        event({
+          method: index % 2 ? 'eth_call' : 'eth_chainId',
+          outcome: index % 2 ? 'failed' : 'success',
+        }),
+      );
+    }
+    const app = createApp({
+      repository,
+      monitoringStore,
+      config: {
+        logLevel: 'silent',
+        managementApi: {
+          bearerToken: 'test-token',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    const headers = { authorization: 'Bearer test-token' };
+    try {
+      const first = await app.inject({
+        url: '/api/listeners/listener/history?outcome=failed&method=eth_call',
+        headers,
+      });
+      expect(first.statusCode).toBe(200);
+      expect(first.json().records).toHaveLength(100);
+      expect(first.json().nextCursor).toBe(6);
+      const second = await app.inject({
+        url: '/api/listeners/listener/history?outcome=failed&method=eth_call&before=6',
+        headers,
+      });
+      expect(
+        second.json().records.map((record: { id: number }) => record.id),
+      ).toEqual([4, 2]);
+      expect(second.json().nextCursor).toBeNull();
+      for (const query of [
+        'before=0',
+        'outcome=unknown',
+        'since=invalid',
+        'since=2026-02-01&until=2026-01-01',
+      ]) {
+        expect(
+          (
+            await app.inject({
+              url: `/api/listeners/listener/history?${query}`,
+              headers,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+    } finally {
+      await app.close();
+      repository.close();
+    }
+  });
+
   it('serves history, health, performance and diagnostics from memory and clears only memory', async () => {
     const repository = new GatewayRepository(':memory:');
     const monitoringStore = new InMemoryMonitoringStore();

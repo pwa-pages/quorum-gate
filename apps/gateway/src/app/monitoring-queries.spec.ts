@@ -27,6 +27,86 @@ const event: MonitoringEvent = {
 };
 
 describe('historical monitoring', () => {
+  it('paginates filtered pending and persisted records across flushes and incoming events', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(
+      db,
+      store,
+      DEFAULT_CONFIG,
+      logger,
+    );
+    const queries = new MonitoringQueries(
+      db,
+      store,
+      persistence,
+      DEFAULT_CONFIG,
+    );
+    try {
+      for (let index = 0; index < 1300; index++) {
+        store.record({
+          ...event,
+          listenerId: index % 7 === 0 ? 'other' : 'listener',
+          method: index % 2 === 0 ? 'eth_call' : 'eth_chainId',
+          outcome: index % 3 === 0 ? 'failed' : 'success',
+          ...(index % 3 === 0 ? { diagnostics: { endpoints: [] } } : {}),
+        });
+        if (index === 599) {
+          expect(persistence.flush()).toBe(true);
+        }
+      }
+      const filter = { outcome: 'failed' as const, method: 'eth_call' };
+      const expected = Array.from({ length: 1300 }, (_, index) => index)
+        .filter(
+          (index) => index % 7 !== 0 && index % 2 === 0 && index % 3 === 0,
+        )
+        .map((index) => index + 1)
+        .reverse();
+      const ids: number[] = [];
+      let before = Number.MAX_SAFE_INTEGER;
+      while (true) {
+        const page = queries.history('listener', 37, before, filter);
+        ids.push(...page.map((record) => record.id));
+        if (page.length < 37) {
+          break;
+        }
+        before = page[page.length - 1].id;
+        if (ids.length === 37) {
+          store.record({ ...event, method: 'eth_call', outcome: 'failed' });
+          expect(persistence.flush()).toBe(true);
+        }
+      }
+      expect(ids).toEqual(expected);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(
+        queries.diagnostics('listener', expected[expected.length - 1])?.status,
+      ).toBe('available');
+      const timestamp = queries.history(
+        'listener',
+        1,
+        Number.MAX_SAFE_INTEGER,
+        filter,
+      )[0].timestamp;
+      expect(
+        queries
+          .history('listener', 10, Number.MAX_SAFE_INTEGER, {
+            ...filter,
+            since: timestamp,
+            until: timestamp,
+          })
+          .every((record) => record.timestamp === timestamp),
+      ).toBe(true);
+      expect(
+        queries.history('listener', 10, Number.MAX_SAFE_INTEGER, {
+          since: '9999-01-01T00:00:00.000Z',
+        }),
+      ).toEqual([]);
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
   it('merges unflushed, evicted and persisted samples without duplicates across flush and restart', () => {
     const db = new DatabaseSync(':memory:');
     let store = new InMemoryMonitoringStore();

@@ -308,7 +308,14 @@ and return no percentiles or raw samples because rollups cannot reconstruct
 them. Recent time-range queries use individual snapshots and are limited to
 10,000 persisted records; narrow the range if the limit is exceeded.
 `GET /api/listeners/:id/monitoring?before=<id>` pages through history, 100
-records at a time. Playground traffic is not included.
+records at a time. The history screen uses
+`GET /api/listeners/:id/history`, returning `records` and a nullable
+`nextCursor`; pass that cursor as `before` to retrieve older records. Optional
+`outcome` (`success`, `failed`, or `rejected`), exact `method`, and inclusive
+ISO-8601 `since` and `until` filters apply across pending and retained SQLite
+history. Records are ordered by descending record ID. The screen keeps a
+bounded window of records; return to latest to revisit newer records. Playground
+traffic is not included.
 
 RPC requests update in-memory history, provider health, diagnostics, counters,
 and performance samples. Listener configuration is still persisted separately.

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   PerformanceFilter,
   RequestPerformanceSample,
+  VerificationHistoryFilter,
   VerificationRecord,
 } from '@quorum-gate/shared-types';
 
@@ -15,6 +16,20 @@ import {
 } from './performance-rollup-query';
 import { aggregatePerformance } from './performance';
 import { BadRequestError } from './errors';
+
+export function matchesHistoryFilter(
+  record: VerificationRecord,
+  filter: VerificationHistoryFilter,
+): boolean {
+  return (
+    (!filter.outcome ||
+      (record.outcome ?? (record.success ? 'success' : 'failed')) ===
+        filter.outcome) &&
+    (!filter.method || record.method === filter.method) &&
+    (!filter.since || record.timestamp >= filter.since) &&
+    (!filter.until || record.timestamp <= filter.until)
+  );
+}
 
 export class MonitoringQueries {
   private readonly cache: PerformanceRowsCache = new Map();
@@ -30,30 +45,50 @@ export class MonitoringQueries {
     listenerId: string,
     limit: number,
     before = Number.MAX_SAFE_INTEGER,
+    filter: VerificationHistoryFilter = {},
   ): VerificationRecord[] {
     const records = new Map<number, VerificationRecord>();
     for (const record of this.store.history(listenerId)) {
-      if (record.id < before) {
+      if (record.id < before && matchesHistoryFilter(record, filter)) {
         records.set(record.id, record);
       }
     }
-    if (records.size < limit) {
-      for (const event of this.persistence.pendingEvents(listenerId)) {
-        if (event.record.id < before) {
-          records.set(event.record.id, event.record);
-        }
+    for (const event of this.persistence.pendingEvents(listenerId)) {
+      if (
+        event.record.id < before &&
+        matchesHistoryFilter(event.record, filter)
+      ) {
+        records.set(event.record.id, event.record);
       }
-      const rows = this.db
-        .prepare(
-          `SELECT event_json AS json FROM monitoring_event_snapshots
-         WHERE listener_id = ? AND id < ? ORDER BY id DESC LIMIT ?`,
-        )
-        .all(listenerId, before, limit) as Array<{ json: string }>;
-      for (const row of rows) {
-        const { record } = JSON.parse(row.json) as StoredEvent;
-        if (!records.has(record.id)) {
-          records.set(record.id, record);
-        }
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT event_json AS json FROM monitoring_event_snapshots
+         WHERE listener_id = ? AND id < ?
+           AND (? IS NULL OR COALESCE(json_extract(event_json, '$.record.outcome'),
+             CASE WHEN json_extract(event_json, '$.record.success') = 1 THEN 'success' ELSE 'failed' END) = ?)
+           AND (? IS NULL OR json_extract(event_json, '$.record.method') = ?)
+           AND (? IS NULL OR timestamp >= ?)
+           AND (? IS NULL OR timestamp <= ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(
+        listenerId,
+        before,
+        filter.outcome ?? null,
+        filter.outcome ?? null,
+        filter.method ?? null,
+        filter.method ?? null,
+        filter.since ?? null,
+        filter.since ?? null,
+        filter.until ?? null,
+        filter.until ?? null,
+        limit,
+      ) as Array<{ json: string }>;
+    for (const row of rows) {
+      const { record } = JSON.parse(row.json) as StoredEvent;
+      if (!records.has(record.id)) {
+        records.set(record.id, record);
       }
     }
     return [...records.values()].sort((a, b) => b.id - a.id).slice(0, limit);
@@ -67,6 +102,7 @@ export class MonitoringQueries {
     if (filter.since === undefined) {
       return this.store.performance(listenerId, filter, 'recent', runtime);
     }
+
     const memorySamples = this.store.performance(listenerId).samples;
     if (
       memorySamples.length > 0 &&

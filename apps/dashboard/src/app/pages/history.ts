@@ -1,8 +1,18 @@
-import { DatePipe, DecimalPipe, JsonPipe } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { DatePipe, DecimalPipe, DOCUMENT, JsonPipe } from '@angular/common';
+import {
+  afterNextRender,
+  Component,
+  computed,
+  ElementRef,
+  HostListener,
+  inject,
+  Injector,
+  signal,
+  ViewChild,
+} from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
-import { catchError, map, of, startWith, switchMap } from 'rxjs';
+import { catchError, map, of, startWith, Subscription, switchMap } from 'rxjs';
 import { LucideArrowLeft } from '@lucide/angular';
 import { applyEdits, format } from 'jsonc-parser';
 import type {
@@ -11,6 +21,7 @@ import type {
   VerificationRecord,
   VerificationDiagnostics,
   DiagnosticStatus,
+  VerificationHistoryFilter,
 } from '@quorum-gate/shared-types';
 import { PageState, errorMessage } from '../page-state';
 import { responseDifferences } from './response-differences';
@@ -23,10 +34,19 @@ import { responseDifferences } from './response-differences';
   styleUrl: './history.scss',
 })
 export class History extends PageState {
-  private static readonly ARCHIVED_DIAGNOSTICS_PAGE_SIZE = 100;
+  private static readonly MAX_HISTORY_RECORDS = 500;
   private readonly router = inject(Router);
+  private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
   private readonly params = toSignal(this.route.paramMap);
-  private archivedDiagnosticsListenerId: string | null = null;
+  private historyRequest?: Subscription;
+  private historyGeneration = 0;
+  private latestId = 0;
+  private historyListenerId = '';
+  private browsingHistory = false;
+  private historyScrollTop = 0;
+  @ViewChild('historyContainer')
+  private historyContainer?: ElementRef<HTMLElement>;
   protected readonly listeners = signal<ListenerSummary[]>([]);
   protected readonly selectedListener = computed(() =>
     this.listeners().find(
@@ -34,27 +54,14 @@ export class History extends PageState {
     ),
   );
   protected readonly history = signal<VerificationRecord[]>([]);
-  protected readonly archivedDiagnostics = signal<
-    Array<{ id: number; timestamp: string }>
-  >([]);
-  protected readonly archivedDiagnosticsLoading = signal(false);
-  protected readonly archivedDiagnosticsError = signal('');
-  protected readonly archivedDiagnosticsLoadingMore = signal(false);
-  protected readonly archivedDiagnosticsMoreError = signal('');
-  protected readonly archivedDiagnosticsHasMore = signal(false);
-  protected readonly selectedArchivedDiagnostic = signal<{
-    id: number;
-    timestamp: string;
-  } | null>(null);
   protected readonly outcomeFilter = signal('all');
-  protected readonly filteredHistory = computed(() =>
-    this.history().filter(
-      (record) =>
-        this.outcomeFilter() === 'all' ||
-        (record.outcome ?? (record.success ? 'success' : 'failed')) ===
-          this.outcomeFilter(),
-    ),
-  );
+  protected readonly methodFilter = signal('');
+  protected readonly sinceFilter = signal('');
+  protected readonly untilFilter = signal('');
+  protected readonly historyLoading = signal(false);
+  protected readonly historyError = signal('');
+  protected readonly nextCursor = signal<number | null>(null);
+  protected readonly newRecords = signal(false);
   protected readonly statistics = signal<ListenerStatistics | null>(null);
   protected readonly expandedRecordId = signal<number | null>(null);
   protected readonly selectedRecord = signal<VerificationRecord | null>(null);
@@ -165,30 +172,191 @@ export class History extends PageState {
           this.error.set(error);
         }
         if (monitoring) {
-          this.history.set(monitoring.history);
           this.statistics.set(monitoring.statistics);
           const listenerId = this.selectedListener()?.id ?? '';
-          this.loadArchivedDiagnostics(listenerId);
+          if (this.historyListenerId !== listenerId) {
+            this.historyListenerId = listenerId;
+            this.resetHistory();
+          } else {
+            this.loadHistoryPage();
+          }
         }
       },
       true,
       () => {
         this.listeners.set([]);
         this.history.set([]);
+        this.historyRequest?.unsubscribe();
+        this.historyGeneration++;
+        this.historyListenerId = '';
+        this.historyLoading.set(false);
+        this.historyError.set('');
+        this.nextCursor.set(null);
+        this.newRecords.set(false);
+        this.browsingHistory = false;
+        this.historyScrollTop = 0;
+        this.latestId = 0;
         this.statistics.set(null);
         this.expandedRecordId.set(null);
         this.selectedRecord.set(null);
-        this.selectedArchivedDiagnostic.set(null);
         this.diagnostics.set(null);
-        this.archivedDiagnostics.set([]);
-        this.archivedDiagnosticsError.set('');
-        this.archivedDiagnosticsLoading.set(false);
-        this.archivedDiagnosticsLoadingMore.set(false);
-        this.archivedDiagnosticsMoreError.set('');
-        this.archivedDiagnosticsHasMore.set(false);
-        this.archivedDiagnosticsListenerId = null;
       },
     );
+  }
+
+  protected resetHistory(): void {
+    this.historyRequest?.unsubscribe();
+    this.historyGeneration++;
+    this.historyLoading.set(false);
+    this.historyError.set('');
+    this.history.set([]);
+    this.nextCursor.set(null);
+    this.newRecords.set(false);
+    this.latestId = 0;
+    this.browsingHistory = false;
+    this.historyScrollTop = 0;
+    this.loadHistoryPage();
+  }
+
+  @HostListener('window:scroll')
+  protected onHistoryScroll(): void {
+    const container = this.historyContainer?.nativeElement;
+    const window = this.document.defaultView;
+    if (!container || !window) {
+      return;
+    }
+    const bounds = container.getBoundingClientRect();
+    if (bounds.top < -24) {
+      this.browsingHistory = true;
+    }
+    if (bounds.bottom <= window.innerHeight + 200) {
+      this.loadMoreHistory();
+    }
+  }
+
+  protected returnToLatest(): void {
+    const window = this.document.defaultView;
+    const container = this.historyContainer?.nativeElement;
+    if (window && container) {
+      window.scrollTo(
+        0,
+        Math.max(0, window.scrollY + container.getBoundingClientRect().top),
+      );
+    }
+    this.resetHistory();
+  }
+
+  protected loadMoreHistory(): void {
+    const cursor = this.nextCursor();
+    if (cursor !== null) {
+      this.loadHistoryPage(cursor);
+    }
+  }
+
+  private loadHistoryPage(before?: number): void {
+    if (
+      !this.historyListenerId ||
+      this.historyLoading() ||
+      (before !== undefined && before !== this.nextCursor())
+    ) {
+      return;
+    }
+    if (before !== undefined) {
+      this.browsingHistory = true;
+    }
+    const outcome = this.outcomeFilter();
+    const filter: VerificationHistoryFilter = {
+      ...(outcome === 'success' ||
+      outcome === 'failed' ||
+      outcome === 'rejected'
+        ? { outcome }
+        : {}),
+      ...(this.methodFilter().trim()
+        ? { method: this.methodFilter().trim() }
+        : {}),
+      ...(this.sinceFilter()
+        ? { since: new Date(this.sinceFilter()).toISOString() }
+        : {}),
+      ...(this.untilFilter()
+        ? { until: new Date(this.untilFilter()).toISOString() }
+        : {}),
+    };
+    const generation = this.historyGeneration;
+    this.historyLoading.set(true);
+    this.historyError.set('');
+    this.historyRequest = this.api
+      .historyPage(this.historyListenerId, filter, before)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (page) => {
+          if (generation !== this.historyGeneration) {
+            return;
+          }
+          if (before === undefined) {
+            if (this.browsingHistory) {
+              if ((page.records[0]?.id ?? 0) > this.latestId) {
+                this.newRecords.set(true);
+              }
+            } else {
+              this.history.set(page.records);
+              this.nextCursor.set(page.nextCursor);
+              this.latestId = page.records[0]?.id ?? 0;
+              this.newRecords.set(false);
+            }
+          } else {
+            const known = new Set(this.history().map((record) => record.id));
+            const combined = [
+              ...this.history(),
+              ...page.records.filter((record) => !known.has(record.id)),
+            ];
+            const dropped = Math.max(
+              0,
+              combined.length - History.MAX_HISTORY_RECORDS,
+            );
+            const anchorId = combined[dropped]?.id;
+            const container = this.historyContainer?.nativeElement;
+            const anchor = dropped
+              ? container?.querySelector<HTMLElement>(
+                  `[data-record-id="${anchorId}"]`,
+                )
+              : undefined;
+            const oldTop = anchor?.getBoundingClientRect().top;
+            this.history.set(combined.slice(dropped));
+            this.nextCursor.set(page.nextCursor);
+            if (container && oldTop !== undefined && anchorId !== undefined) {
+              afterNextRender(
+                () => {
+                  if (
+                    generation !== this.historyGeneration ||
+                    container !== this.historyContainer?.nativeElement
+                  ) {
+                    return;
+                  }
+                  const newAnchor = container.querySelector<HTMLElement>(
+                    `[data-record-id="${anchorId}"]`,
+                  );
+                  const window = this.document.defaultView;
+                  if (newAnchor && window) {
+                    window.scrollBy(
+                      0,
+                      newAnchor.getBoundingClientRect().top - oldTop,
+                    );
+                  }
+                },
+                { injector: this.injector },
+              );
+            }
+          }
+          this.historyLoading.set(false);
+        },
+        error: (error: unknown) => {
+          if (generation !== this.historyGeneration) {
+            return;
+          }
+          this.historyError.set(errorMessage(error));
+          this.historyLoading.set(false);
+        },
+      });
   }
   protected endpointName(
     record: VerificationRecord,
@@ -214,31 +382,12 @@ export class History extends PageState {
     this.expandedRecordId.update((current) => (current === id ? null : id));
   }
   protected showDetails(record: VerificationRecord): void {
-    this.selectedArchivedDiagnostic.set(null);
+    this.historyScrollTop = this.document.defaultView?.scrollY ?? 0;
     this.selectedRecord.set(record);
     this.loadDiagnostics(
       record.listenerId,
       record.id,
       () => this.selectedRecord()?.id === record.id,
-    );
-  }
-  protected showArchivedDetails(diagnostic: {
-    id: number;
-    timestamp: string;
-  }): void {
-    const listenerId = this.selectedListener()?.id;
-    if (!listenerId) {
-      this.archivedDiagnosticsError.set(
-        'The selected listener is unavailable.',
-      );
-      return;
-    }
-    this.selectedRecord.set(null);
-    this.selectedArchivedDiagnostic.set(diagnostic);
-    this.loadDiagnostics(
-      listenerId,
-      diagnostic.id,
-      () => this.selectedArchivedDiagnostic()?.id === diagnostic.id,
     );
   }
   private loadDiagnostics(
@@ -275,106 +424,15 @@ export class History extends PageState {
         },
       });
   }
-  private loadArchivedDiagnostics(listenerId: string): void {
-    if (this.archivedDiagnosticsListenerId === listenerId) {
-      return;
-    }
-    this.archivedDiagnosticsListenerId = listenerId;
-    this.archivedDiagnostics.set([]);
-    this.archivedDiagnosticsLoading.set(true);
-    this.archivedDiagnosticsError.set('');
-    this.archivedDiagnosticsMoreError.set('');
-    this.archivedDiagnosticsHasMore.set(false);
-    const context = this.currentContext();
-    this.api
-      .archivedDiagnostics(listenerId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (diagnostics) => {
-          if (!this.isCurrent(context)) {
-            return;
-          }
-          this.archivedDiagnostics.set(diagnostics);
-          this.archivedDiagnosticsHasMore.set(
-            diagnostics.length === History.ARCHIVED_DIAGNOSTICS_PAGE_SIZE,
-          );
-          this.archivedDiagnosticsLoading.set(false);
-        },
-        error: (error: unknown) => {
-          if (!this.isCurrent(context)) {
-            return;
-          }
-          this.archivedDiagnosticsError.set(errorMessage(error));
-          this.archivedDiagnosticsLoading.set(false);
-        },
-      });
-  }
-  protected retryArchivedDiagnostics(): void {
-    const listenerId = this.selectedListener()?.id;
-    if (!listenerId || this.archivedDiagnosticsLoading()) {
-      return;
-    }
-    this.archivedDiagnosticsListenerId = null;
-    this.loadArchivedDiagnostics(listenerId);
-  }
-  protected loadMoreArchivedDiagnostics(): void {
-    const diagnostics = this.archivedDiagnostics();
-    const oldestId = diagnostics.reduce(
-      (oldest, diagnostic) => Math.min(oldest, diagnostic.id),
-      Number.POSITIVE_INFINITY,
-    );
-    const listenerId = this.archivedDiagnosticsListenerId;
-    if (
-      !listenerId ||
-      !Number.isSafeInteger(oldestId) ||
-      !this.archivedDiagnosticsHasMore() ||
-      this.archivedDiagnosticsLoadingMore()
-    ) {
-      return;
-    }
-
-    this.archivedDiagnosticsLoadingMore.set(true);
-    this.archivedDiagnosticsMoreError.set('');
-    const context = this.currentContext();
-    this.api
-      .archivedDiagnostics(listenerId, oldestId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (page) => {
-          if (
-            !this.isCurrent(context) ||
-            this.archivedDiagnosticsListenerId !== listenerId
-          ) {
-            return;
-          }
-          const knownIds = new Set(
-            this.archivedDiagnostics().map((diagnostic) => diagnostic.id),
-          );
-          this.archivedDiagnostics.update((current) => [
-            ...current,
-            ...page.filter((diagnostic) => !knownIds.has(diagnostic.id)),
-          ]);
-          this.archivedDiagnosticsHasMore.set(
-            page.length === History.ARCHIVED_DIAGNOSTICS_PAGE_SIZE,
-          );
-          this.archivedDiagnosticsLoadingMore.set(false);
-        },
-        error: (error: unknown) => {
-          if (
-            !this.isCurrent(context) ||
-            this.archivedDiagnosticsListenerId !== listenerId
-          ) {
-            return;
-          }
-          this.archivedDiagnosticsMoreError.set(errorMessage(error));
-          this.archivedDiagnosticsLoadingMore.set(false);
-        },
-      });
-  }
   protected closeDetails(): void {
     this.selectedRecord.set(null);
-    this.selectedArchivedDiagnostic.set(null);
     this.expandedRecordId.set(null);
+    afterNextRender(
+      () => {
+        this.document.defaultView?.scrollTo(0, this.historyScrollTop);
+      },
+      { injector: this.injector },
+    );
   }
   protected formatJson(value: string): string {
     return applyEdits(
@@ -417,5 +475,8 @@ export class History extends PageState {
   }
   protected showListenerList(): void {
     void this.router.navigate(['/']);
+  }
+  protected selectListener(id: string): void {
+    void this.router.navigate(['/listeners', id, 'history']);
   }
 }

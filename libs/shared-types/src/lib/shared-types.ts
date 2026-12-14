@@ -68,6 +68,18 @@ export interface VerificationRecord {
   details: VerificationDetails | null;
 }
 
+export interface VerificationHistoryFilter {
+  outcome?: 'success' | 'failed' | 'rejected';
+  method?: string;
+  since?: string;
+  until?: string;
+}
+
+export interface VerificationHistoryPage {
+  records: VerificationRecord[];
+  nextCursor: number | null;
+}
+
 export interface VerificationDetails {
   groups: Array<{ endpointIds: string[]; count: number }>;
   agreedResponse?: string;

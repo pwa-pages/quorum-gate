@@ -7,6 +7,8 @@ import type {
   ListenerSummary,
   VerificationRecord,
   VerificationDiagnostics,
+  VerificationHistoryFilter,
+  VerificationHistoryPage,
   DiagnosticStatus,
   PerformanceAggregate,
 } from '@quorum-gate/shared-types';
@@ -181,6 +183,33 @@ export class GatewayApi {
     }>(`/api/listeners/${listenerId}/monitoring`, { headers: this.headers });
   }
 
+  historyPage(
+    listenerId: string,
+    filter: VerificationHistoryFilter,
+    before?: number,
+  ) {
+    const params = new URLSearchParams();
+    if (before !== undefined) {
+      params.set('before', String(before));
+    }
+    if (filter.outcome) {
+      params.set('outcome', filter.outcome);
+    }
+    if (filter.method) {
+      params.set('method', filter.method);
+    }
+    if (filter.since) {
+      params.set('since', filter.since);
+    }
+    if (filter.until) {
+      params.set('until', filter.until);
+    }
+    return this.http.get<VerificationHistoryPage>(
+      `/api/listeners/${encodeURIComponent(listenerId)}/history?${params.toString()}`,
+      { headers: this.headers },
+    );
+  }
+
   performance(
     listenerId: string,
     limit = 1000,
@@ -203,15 +232,6 @@ export class GatewayApi {
     }>(`/api/listeners/${listenerId}/history/${recordId}/diagnostics`, {
       headers: this.headers,
     });
-  }
-
-  archivedDiagnostics(listenerId: string, before?: number) {
-    const query =
-      before === undefined ? '' : `?before=${encodeURIComponent(before)}`;
-    return this.http.get<Array<{ id: number; timestamp: string }>>(
-      `/api/listeners/${encodeURIComponent(listenerId)}/diagnostics${query}`,
-      { headers: this.headers },
-    );
   }
 
   health(listenerId: string) {

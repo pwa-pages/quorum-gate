@@ -1,7 +1,11 @@
-import type { PerformanceFilter } from '@quorum-gate/shared-types';
+import type {
+  PerformanceFilter,
+  VerificationHistoryFilter,
+} from '@quorum-gate/shared-types';
 
 import { historyStatistics } from './listener-config';
 import type { ManagementRouteContext } from './management-routes';
+import { matchesHistoryFilter } from './monitoring-queries';
 
 export function registerMonitoringRoutes(ctx: ManagementRouteContext): void {
   const { app, listeners, monitoringStore } = ctx;
@@ -9,6 +13,66 @@ export function registerMonitoringRoutes(ctx: ManagementRouteContext): void {
   app.delete('/api/monitoring', async () => {
     const deleted = ctx.clearMonitoring();
     return { deleted };
+  });
+
+  app.get<{
+    Params: { id: string };
+    Querystring: Record<string, string | undefined>;
+  }>('/api/listeners/:id/history', async (request, reply) => {
+    if (!listeners.has(request.params.id)) {
+      return reply.code(404).send({ error: 'Listener not found' });
+    }
+    const { before: rawBefore, outcome, method, since, until } = request.query;
+    const before =
+      rawBefore === undefined ? Number.MAX_SAFE_INTEGER : Number(rawBefore);
+    if (!Number.isSafeInteger(before) || before < 1) {
+      return reply
+        .code(400)
+        .send({ error: 'before must be a positive integer' });
+    }
+    if (
+      outcome &&
+      outcome !== 'success' &&
+      outcome !== 'failed' &&
+      outcome !== 'rejected'
+    ) {
+      return reply.code(400).send({ error: 'Invalid history outcome' });
+    }
+    const parseDate = (value: string | undefined): string | undefined =>
+      value === undefined ? undefined : new Date(value).toISOString();
+    if (
+      (since !== undefined && !Number.isFinite(Date.parse(since))) ||
+      (until !== undefined && !Number.isFinite(Date.parse(until)))
+    ) {
+      return reply.code(400).send({ error: 'Invalid history time range' });
+    }
+    const filter: VerificationHistoryFilter = {
+      outcome:
+        outcome === 'success' || outcome === 'failed' || outcome === 'rejected'
+          ? outcome
+          : undefined,
+      method: method || undefined,
+      since: parseDate(since),
+      until: parseDate(until),
+    };
+    if (filter.since && filter.until && filter.since > filter.until) {
+      return reply.code(400).send({ error: 'since must not be after until' });
+    }
+    const records = ctx.monitoringQueries
+      ? ctx.monitoringQueries.history(request.params.id, 101, before, filter)
+      : monitoringStore
+          .history(request.params.id)
+          .filter(
+            (record) =>
+              record.id < before && matchesHistoryFilter(record, filter),
+          )
+          .slice(0, 101);
+    const hasMore = records.length > 100;
+    const page = records.slice(0, 100);
+    return {
+      records: page,
+      nextCursor: hasMore ? page[page.length - 1].id : null,
+    };
   });
 
   app.get<{ Params: { id: string }; Querystring: { before?: string } }>(
