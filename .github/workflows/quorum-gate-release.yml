@@ -27,6 +27,11 @@ jobs:
           node-version: '26.15.0'
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Update npm
+        run: |
+          npm install -g npm@latest
+          npm --version
+
       - name: Determine release version
         shell: bash
         run: |
@@ -106,3 +111,9 @@ jobs:
             dist/apps/gateway/*.tgz
             dist/apps/dashboard/*.tgz
           if-no-files-found: error
+
+      - name: Stage gateway
+        run: npm stage publish dist/apps/gateway/*.tgz --tag "$NPM_TAG" --provenance
+
+      - name: Stage dashboard
+        run: npm stage publish dist/apps/dashboard/*.tgz --tag "$NPM_TAG" --provenance
