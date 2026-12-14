@@ -1,0 +1,41 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (success()) {
+<div class="notice" role="status">{{ success() }}</div>
+}
+<section class="section-heading">
+  <h2>Configuration management</h2>
+  <a class="button secondary" routerLink="/"
+    ><svg lucideArrowLeft aria-hidden="true"></svg> Back to listeners</a
+  >
+</section>
+<section class="panel import-panel">
+  <button
+    type="button"
+    class="button secondary"
+    [disabled]="busy()"
+    (click)="exportConfiguration()"
+  >
+    <svg lucideDownload aria-hidden="true"></svg> Export configuration
+  </button>
+  <p class="hint">
+    Version 1 imports discard legacy endpoint roles. Exports omit credentials;
+    imports preserve credentials for matching listener and endpoint IDs, and
+    require missing credentials to be configured.
+  </p>
+  <label for="import-json">Configuration JSON</label>
+  <textarea
+    id="import-json"
+    rows="7"
+    [formControl]="importText"
+    placeholder='{"version":2,"listeners":[]}'
+  ></textarea>
+  <button
+    type="button"
+    class="button"
+    [disabled]="busy()"
+    (click)="importConfiguration()"
+  >
+    <svg lucideUpload aria-hidden="true"></svg> Import
+  </button>
+</section>

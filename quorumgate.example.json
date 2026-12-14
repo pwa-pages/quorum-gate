@@ -1,0 +1,29 @@
+{
+  "host": "localhost",
+  "port": 8080,
+  "databasePath": "./data/quorumgate.sqlite",
+  "logLevel": "info",
+  "monitoringRetention": 1,
+  "monitoringMaxRecords": 100000,
+  "monitoringStorageBudgetBytes": 250000000,
+  "managementApi": {
+    "bearerToken": "replace-with-a-long-random-secret",
+    "allowPrivateUpstreams": false
+  },
+  "maxRequestBytes": 1048576,
+  "maxBatchSize": 100,
+  "maxResponseBytes": 4194304,
+  "maxConcurrentUpstreamRequests": 32,
+  "monitoringQueueSize": 1000,
+  "diagnosticResponses": false,
+  "diagnosticRetentionDays": 7,
+  "diagnosticMaxRecords": 5000,
+  "diagnosticMaxBytes": 16384,
+  "hourlyAggregateRetentionDays": 30,
+  "dailyAggregateRetentionDays": 90,
+  "developerMode": false,
+  "playgroundReferenceHeightOffset": 300,
+  "playgroundMaxResponseBytes": 4194304,
+  "playgroundMaxConcurrency": 4,
+  "playgroundMaxRetainedBytes": 67108864
+}

@@ -1,0 +1,9 @@
+{
+  "name": "blockchain-bsc",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/blockchain-bsc/src",
+  "projectType": "library",
+  "tags": ["scope:blockchain-bsc"],
+  "// targets": "to see all targets run: nx show project blockchain-bsc --web",
+  "targets": {}
+}

@@ -1,0 +1,25 @@
+{
+  "compileOnSave": false,
+  "compilerOptions": {
+    "rootDir": ".",
+    "sourceMap": true,
+    "declaration": false,
+    "moduleResolution": "node",
+    "ignoreDeprecations": "6.0",
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "importHelpers": true,
+    "target": "es2015",
+    "module": "esnext",
+    "lib": ["es2020", "dom"],
+    "skipLibCheck": true,
+    "skipDefaultLibCheck": true,
+    "paths": {
+      "@quorum-gate/core": ["./libs/core/src/index.ts"],
+      "@quorum-gate/shared-types": ["./libs/shared-types/src/index.ts"],
+      "@quorum-gate/blockchain-bsc": ["./libs/blockchain-bsc/src/index.ts"],
+      "@quorum-gate/blockchain": ["./libs/blockchain/src/index.ts"]
+    }
+  },
+  "exclude": ["node_modules", "tmp"]
+}

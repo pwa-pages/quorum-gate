@@ -1,0 +1,126 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (busy()) {
+<div class="notice">Refreshing gateway data…</div>
+} @if (selectedListener(); as listener) {
+<section class="management-grid">
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <button type="button" class="text-button" (click)="showListenerList()">
+      RPC listeners
+    </button>
+    <span aria-hidden="true">/</span>
+    <button
+      type="button"
+      class="text-button"
+      (click)="backToListener(listener)"
+    >
+      {{ listener.name }}
+    </button>
+    <span aria-hidden="true">/</span>
+    <span aria-current="page"
+      >{{ endpointId() ? 'Edit endpoint' : 'Add endpoint' }}</span
+    >
+  </nav>
+  @if (!routeEndpointMissing() && !busy()) {
+  <section class="panel endpoint-form">
+    <div class="section-heading compact">
+      <h2>{{ endpointId() ? 'Edit endpoint' : 'Add endpoint' }}</h2>
+      <button
+        type="button"
+        class="button secondary"
+        [disabled]="savingEndpoint()"
+        (click)="backToListener(listener)"
+      >
+        <svg lucideArrowLeft aria-hidden="true"></svg> Back to listener
+      </button>
+    </div>
+    <div class="form-grid" [formGroup]="endpointForm">
+      <label
+        >Name <input name="endpointName" required formControlName="name"
+      /></label>
+      <label class="wide"
+        >RPC URL
+        <input
+          name="endpointUrl"
+          type="url"
+          required
+          formControlName="url"
+          placeholder="https://node.example/rpc"
+      /></label>
+      <label
+        >Authentication
+        <select name="endpointAuthType" formControlName="authType">
+          <option value="none">None</option>
+          <option value="bearer">Bearer token</option>
+          <option value="basic">Basic authentication</option>
+        </select>
+      </label>
+      @if (endpointForm.controls.authType.value === 'bearer') {
+      <label class="wide"
+        >Bearer token
+        <input
+          name="endpointToken"
+          type="password"
+          autocomplete="new-password"
+          formControlName="token"
+          placeholder="Leave empty to keep current token"
+        />
+      </label>
+      } @if (endpointForm.controls.authType.value === 'basic') {
+      <label
+        >Username
+        <input
+          name="endpointUsername"
+          autocomplete="off"
+          formControlName="username"
+          placeholder="Leave empty to keep current username"
+        />
+      </label>
+      <label
+        >Password
+        <input
+          name="endpointPassword"
+          type="password"
+          autocomplete="new-password"
+          formControlName="password"
+          placeholder="Leave empty to keep current password"
+        />
+      </label>
+      }
+      <label class="checkbox-label">
+        <input
+          name="endpointEnabled"
+          type="checkbox"
+          formControlName="enabled"
+        />
+        Endpoint enabled
+      </label>
+    </div>
+    <p class="hint">
+      Credentials are never shown again after saving. Private/loopback targets
+      require administrator permission in gateway configuration.
+    </p>
+    <div class="form-actions">
+      <button
+        class="button"
+        type="button"
+        [disabled]="savingEndpoint()"
+        (click)="saveEndpoint()"
+      >
+        <svg lucideSave aria-hidden="true"></svg>
+        {{ endpointId() ? 'Save endpoint' : 'Add endpoint' }}
+      </button>
+      <button
+        class="button secondary"
+        type="button"
+        [disabled]="savingEndpoint()"
+        (click)="backToListener(listener)"
+      >
+        Cancel
+      </button>
+    </div>
+  </section>
+
+  }
+</section>
+} @else if (error()) { <a routerLink="/">Back to listeners</a> }

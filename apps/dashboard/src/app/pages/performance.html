@@ -1,0 +1,64 @@
+<section class="panel monitoring">
+  <div class="section-heading compact">
+    <div>
+      <h2>Performance</h2>
+      <p class="muted section-description">Refreshes every 10 seconds while this tab is open</p>
+    </div>
+    <button type="button" class="button secondary" (click)="back()">
+      <svg lucideArrowLeft aria-hidden="true"></svg> Back to listeners
+    </button>
+  </div>
+  @if (error()) { <p class="notice error" role="alert">{{ error() }}</p> }
+  <label for="performance-granularity">Time resolution</label>
+  <select id="performance-granularity" (change)="setGranularity($event)">
+    <option value="recent">Recent samples</option>
+    <option value="hourly">Hourly aggregates</option>
+    <option value="daily">Daily aggregates</option>
+  </select>
+  <label for="performance-window">Time range</label>
+  <select id="performance-window" (change)="setWindow($event)">
+    <option value="all">All retained data</option>
+    <option value="1">Last day</option>
+    <option value="7">Last 7 days</option>
+    <option value="30">Last 30 days</option>
+  </select>
+  @if (granularity() !== 'recent') {
+    <p class="muted">Historical buckets include persisted data and unflushed live samples. The selected range includes its first partial bucket; historical percentiles are unavailable.</p>
+  }
+  @if (data(); as performance) {
+    @if (performance.aggregation?.budgetEvictedThrough; as evictedThrough) {
+      <p class="notice">Storage pressure removed aggregate data through {{ evictedThrough }}.</p>
+    }
+    <div class="card-metrics stats">
+      <div><span>Requests/s</span><strong>{{ performance.overview.requestsPerSecond === null ? '—' : (performance.overview.requestsPerSecond | number:'1.2-2') }}</strong></div>
+      <div><span>Average request</span><strong>{{ performance.overview.requestDuration.average === null ? '—' : (performance.overview.requestDuration.average | number:'1.0-1') + ' ms' }}</strong></div>
+      <div><span>Median request</span><strong>{{ performance.overview.requestDuration.p50 === null ? '—' : (performance.overview.requestDuration.p50 | number:'1.0-1') + ' ms' }}</strong></div>
+      <div><span>P95 / P99</span><strong>{{ performance.overview.requestDuration.p95 === null ? '—' : (performance.overview.requestDuration.p95 | number:'1.0-1') + ' / ' + (performance.overview.requestDuration.p99 | number:'1.0-1') + ' ms' }}</strong></div>
+      <div><span>Average to quorum</span><strong>{{ performance.overview.timeToQuorum.average === null ? '—' : (performance.overview.timeToQuorum.average | number:'1.0-1') + ' ms' }}</strong></div>
+      <div><span>Average to final decision</span><strong>{{ performance.overview.timeToFinalDecision.average === null ? '—' : (performance.overview.timeToFinalDecision.average | number:'1.0-1') + ' ms' }}</strong></div>
+      <div><span>Waiting after quorum</span><strong>{{ performance.overview.waitingAfterQuorum.average === null ? '—' : (performance.overview.waitingAfterQuorum.average | number:'1.0-1') + ' ms' }}</strong></div>
+      <div><span>Success / failure</span><strong>{{ performance.overview.successRate === null ? '—' : ((performance.overview.successRate * 100) | number:'1.0-1') + '%' }} / {{ performance.overview.failureRate === null ? '—' : ((performance.overview.failureRate * 100) | number:'1.0-1') + '%' }}</strong></div>
+      <div><span>Requests</span><strong>{{ performance.overview.requestDuration.count }}</strong></div>
+    </div>
+
+    <h3>Request latency over time</h3>
+    <div class="chart-wrap"><canvas #latencyChart></canvas></div>
+    <h3>Request throughput</h3>
+    <div class="chart-wrap"><canvas #throughputChart></canvas></div>
+
+    <h3>Performance per RPC method</h3>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Method</th><th>Count</th><th>Success</th><th>Average</th><th>P50</th><th>P95</th><th>P99</th><th>To quorum</th><th>To decision</th><th>Post-quorum wait</th></tr></thead><tbody>
+      @for (method of performance.byMethod; track method.method) { <tr><td>{{ method.method }}</td><td>{{ method.requestDuration.count }}</td><td>{{ method.successRate === null ? '—' : ((method.successRate * 100) | number:'1.0-1') + '%' }}</td><td>{{ method.requestDuration.average === null ? '—' : (method.requestDuration.average | number:'1.0-1') + ' ms' }}</td><td>{{ method.requestDuration.p50 === null ? '—' : (method.requestDuration.p50 | number:'1.0-1') + ' ms' }}</td><td>{{ method.requestDuration.p95 === null ? '—' : (method.requestDuration.p95 | number:'1.0-1') + ' ms' }}</td><td>{{ method.requestDuration.p99 === null ? '—' : (method.requestDuration.p99 | number:'1.0-1') + ' ms' }}</td><td>{{ method.timeToQuorum.average === null ? '—' : (method.timeToQuorum.average | number:'1.0-1') + ' ms' }}</td><td>{{ method.timeToFinalDecision.average === null ? '—' : (method.timeToFinalDecision.average | number:'1.0-1') + ' ms' }}</td><td>{{ method.waitingAfterQuorum.average === null ? '—' : (method.waitingAfterQuorum.average | number:'1.0-1') + ' ms' }}</td></tr> }
+    </tbody></table></div>
+
+    <h3>Provider performance</h3>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Provider</th><th>Requests</th><th>Completed</th><th>Average</th><th>P50</th><th>P95</th><th>Queue</th><th>Validation</th><th>Normalization</th><th>Success</th><th>Timeout</th><th>Cancelled</th></tr></thead><tbody>
+      @for (provider of performance.byProvider; track provider.providerId) { <tr><td>{{ provider.providerName ?? provider.providerId }}</td><td>{{ provider.requestCount }}</td><td>{{ provider.completedCount }}</td><td>{{ provider.responseDuration.average === null ? '—' : (provider.responseDuration.average | number:'1.0-1') + ' ms' }}</td><td>{{ provider.responseDuration.p50 === null ? '—' : (provider.responseDuration.p50 | number:'1.0-1') + ' ms' }}</td><td>{{ provider.responseDuration.p95 === null ? '—' : (provider.responseDuration.p95 | number:'1.0-1') + ' ms' }}</td><td>{{ provider.queueDuration.average === null ? '—' : (provider.queueDuration.average | number:'1.0-1') + ' ms' }}</td><td>{{ provider.validationDuration.average === null ? '—' : (provider.validationDuration.average | number:'1.0-1') + ' ms' }}</td><td>{{ provider.normalizationDuration.average === null ? '—' : (provider.normalizationDuration.average | number:'1.0-1') + ' ms' }}</td><td>{{ provider.successRate === null ? '—' : ((provider.successRate * 100) | number:'1.0-1') + '%' }}</td><td>{{ provider.timeoutRate === null ? '—' : ((provider.timeoutRate * 100) | number:'1.0-1') + '%' }}</td><td>{{ provider.cancellationRate === null ? '—' : ((provider.cancellationRate * 100) | number:'1.0-1') + '%' }}</td></tr> }
+    </tbody></table></div>
+
+    <h3>Runtime performance</h3>
+    <pre class="agreed-json">{{ performance.runtime | json }}</pre>
+  } @else if (!error()) {
+    <p>Loading performance data…</p>
+  }
+</section>

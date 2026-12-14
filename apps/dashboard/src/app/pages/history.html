@@ -1,0 +1,338 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (busy()) {
+<div class="notice">Refreshing gateway data…</div>
+} @if (selectedListener(); as listener) {
+<section class="panel monitoring">
+  <div class="section-heading compact">
+    <div>
+      <h2>
+        Request history
+        <span class="heading-context">/ {{ listener.name }}</span>
+      </h2>
+      <p class="muted section-description">Refreshes every 8 seconds</p>
+    </div>
+    <button type="button" class="button secondary" (click)="showListenerList()">
+      <svg lucideArrowLeft aria-hidden="true"></svg>
+      Back to listeners
+    </button>
+  </div>
+  @if (statistics(); as stats) {
+  <div class="card-metrics stats">
+    <div>
+      <span>Successful quorum</span
+      ><strong>{{ stats.successfulVerifications }}</strong>
+    </div>
+    <div>
+      <span>Failed quorum</span><strong>{{ stats.failedVerifications }}</strong>
+    </div>
+    <div>
+      <span>Rejected requests</span
+      ><strong>{{ stats.rejectedRequests ?? 0 }}</strong>
+    </div>
+    <div>
+      <span>Disagreements</span><strong>{{ stats.disagreements }}</strong>
+      <small>Exact-equality responses outside the largest group</small>
+    </div>
+    <div>
+      <span>Provider timeouts</span><strong>{{ stats.timeouts }}</strong>
+    </div>
+    <div>
+      <span>Average request</span
+      ><strong
+        >{{ stats.averageLatencyMs === null ? '—' : (stats.averageLatencyMs |
+        number: '1.0-0') + ' ms' }}</strong
+      >
+    </div>
+  </div>
+  } @if (selectedRecord(); as record) {
+  <section class="verification-detail">
+    <button type="button" class="button secondary" (click)="closeDetails()">
+      Back to history
+    </button>
+    <h3>Request #{{ record.id }}</h3>
+    <p>
+      {{ record.timestamp | date: 'medium' }} · {{ requestOutcome(record) }}
+    </p>
+    @if (record.method) {
+    <p>Method: {{ record.method }}</p>
+    } @if (record.errorCode !== null && record.errorCode !== undefined) {
+    <p>JSON-RPC error: {{ record.errorCode }}</p>
+    } @if (record.batchId) {
+    <p>Batch: {{ record.batchId }}</p>
+    } @if (record.details; as details) { @if (details.consensus; as consensus) {
+    <h4>Consensus</h4>
+    <p>
+      Strategy: {{ consensus.strategy }} · Required quorum: {{
+      consensus.requiredQuorum }} · Valid responses: {{ consensus.validResponses
+      }}
+    </p>
+    <p>
+      Decision: {{ consensus.decision }} @if (consensus.selectedEndpoint) { ·
+      Selected: {{ endpointName(record, consensus.selectedEndpoint) }} } @if
+      (consensus.rejectionReason) { · {{ consensus.rejectionReason }} }
+    </p>
+    @if (consensus.agreement === 'support' && consensus.decision === 'accepted')
+    {
+    <p>
+      {{ record.agreeingProviders }} endpoints support the selected height; they
+      did not necessarily report identical heights.
+    </p>
+    } @if (consensus.agreement === 'support') {
+    <pre class="agreed-json">{{ consensus.diagnostics | json }}</pre>
+    } }
+    <h4>Exact response groups</h4>
+    @for (group of details.groups; track $index) {
+    <p>
+      Group {{ $index + 1 }}{{ record.success && $index === 0 &&
+      details.consensus?.agreement !== 'support' ? ' (quorum)' : '' }}: {{
+      group.count }} ({{ groupNames(record, group.endpointIds) }})
+    </p>
+    } @empty {
+    <p>No validated response groups.</p>
+    }
+    <h4>Endpoint outcomes</h4>
+    @for (outcome of details.outcomes; track outcome.endpointId) {
+    <p>
+      {{ endpointName(record, outcome.endpointId) }}: {{
+      outcomeLabel(outcome.status) }}
+    </p>
+    } @if (record.success && details.agreedResponse !== undefined) {
+    <button
+      type="button"
+      class="button secondary"
+      [attr.aria-expanded]="expandedRecordId() === record.id"
+      (click)="toggleResponse(record.id)"
+    >
+      {{ expandedRecordId() === record.id ? 'Hide agreed JSON' : 'Show agreed
+      JSON' }}
+    </button>
+    @if (expandedRecordId() === record.id) {
+    <pre class="agreed-json">{{ formattedResponse() }}</pre>
+    } } @else if (record.success) {
+    <p class="muted">Agreed JSON unavailable for this historical record.</p>
+    } } @else {
+    <p>Historical details unavailable.</p>
+    }
+    <section class="response-diagnostics" aria-label="Response diagnostics">
+      <h4>Response diagnostics</h4>
+      @if (diagnosticsLoading()) {
+      <p>Loading diagnostics…</p>
+      } @else if (diagnosticsError()) {
+      <p class="notice error" role="alert">
+        Failed to load diagnostics: {{ diagnosticsError() }}
+      </p>
+      } @else if (diagnostics(); as diagnostic) { @if (copyError()) {
+      <p class="notice error" role="alert">{{ copyError() }}</p>
+      } @if (diagnostic.omitted) {
+      <p>{{ diagnostic.omitted }}</p>
+      }
+      <details class="diagnostic-disclosure">
+        <summary>Diagnostics JSON</summary>
+        <div class="diagnostic-content">
+          <button
+            type="button"
+            class="button secondary"
+            (click)="copyJson(diagnosticsJson())"
+          >
+            Copy JSON
+          </button>
+          <pre class="agreed-json">{{ diagnosticsJson() }}</pre>
+        </div>
+      </details>
+      } @else if (diagnosticsStatus() === 'disabled') {
+      <p>Response diagnostics were disabled for this verification.</p>
+      } @else if (diagnosticsStatus() === 'expired') {
+      <p>Response diagnostics have expired.</p>
+      } @else {
+      <p>Response diagnostics are missing for this historical verification.</p>
+      }
+    </section>
+  </section>
+  } @else if (selectedArchivedDiagnostic(); as diagnostic) {
+  <section class="verification-detail archived-diagnostic">
+    <button type="button" class="button secondary" (click)="closeDetails()">
+      Back to history
+    </button>
+    <h3>Archived failure diagnostic #{{ diagnostic.id }}</h3>
+    <p><time>{{ diagnostic.timestamp | date: 'medium' }}</time></p>
+    <p class="muted">
+      Verification history has expired. Request counts and verification details
+      are not available for this archived diagnostic.
+    </p>
+    <section
+      class="response-diagnostics"
+      aria-label="Archived response diagnostics"
+    >
+      <h4>Response diagnostics</h4>
+      @if (diagnosticsLoading()) {
+      <p>Loading diagnostics…</p>
+      } @else if (diagnosticsError()) {
+      <p class="notice error" role="alert">
+        Failed to load diagnostics: {{ diagnosticsError() }}
+      </p>
+      } @else if (diagnostics()) { @if (copyError()) {
+      <p class="notice error" role="alert">{{ copyError() }}</p>
+      }
+      <details class="diagnostic-disclosure">
+        <summary>Diagnostics JSON</summary>
+        <div class="diagnostic-content">
+          <button
+            type="button"
+            class="button secondary"
+            (click)="copyJson(diagnosticsJson())"
+          >
+            Copy JSON
+          </button>
+          <pre class="agreed-json">{{ diagnosticsJson() }}</pre>
+        </div>
+      </details>
+      } @else if (diagnosticsStatus() === 'expired') {
+      <p>Archived response diagnostics have expired.</p>
+      } @else {
+      <p>Archived response diagnostics are unavailable.</p>
+      }
+    </section>
+  </section>
+  } @else {
+  <section
+    class="archived-diagnostics"
+    aria-labelledby="archived-diagnostics-heading"
+  >
+    <h3 id="archived-diagnostics-heading">Archived failure diagnostics</h3>
+    @if (archivedDiagnosticsLoading()) {
+    <p>Loading archived diagnostics…</p>
+    } @else if (archivedDiagnosticsError()) {
+    <p class="notice error" role="alert">
+      Failed to load archived diagnostics: {{ archivedDiagnosticsError() }}
+    </p>
+    <button
+      type="button"
+      class="button secondary"
+      [disabled]="archivedDiagnosticsLoading()"
+      (click)="retryArchivedDiagnostics()"
+    >
+      Retry
+    </button>
+    } @else if (archivedDiagnostics().length > 0) {
+    <div
+      class="table-wrap"
+      role="region"
+      aria-label="Archived failure diagnostics"
+      tabindex="0"
+    >
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Archived diagnostic</th>
+            <th scope="col">Time</th>
+            <th scope="col">Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (diagnostic of archivedDiagnostics(); track diagnostic.id) {
+          <tr>
+            <td>#{{ diagnostic.id }}</td>
+            <td><time>{{ diagnostic.timestamp | date: 'medium' }}</time></td>
+            <td>
+              <button
+                type="button"
+                class="button secondary"
+                (click)="showArchivedDetails(diagnostic)"
+              >
+                View diagnostic
+              </button>
+            </td>
+          </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+    @if (archivedDiagnosticsMoreError()) {
+    <p class="notice error" role="alert">
+      Failed to load more archived diagnostics: {{
+      archivedDiagnosticsMoreError() }}
+    </p>
+    } @if (archivedDiagnosticsHasMore()) {
+    <button
+      type="button"
+      class="button secondary"
+      [disabled]="archivedDiagnosticsLoadingMore()"
+      (click)="loadMoreArchivedDiagnostics()"
+    >
+      {{ archivedDiagnosticsLoadingMore() ? 'Loading…' : 'Load more archived
+      diagnostics' }}
+    </button>
+    } } @else {
+    <p class="muted">No archived failure diagnostics.</p>
+    }
+  </section>
+  <label for="outcome-filter">Outcome</label>
+  <select
+    id="outcome-filter"
+    #outcome
+    (change)="outcomeFilter.set(outcome.value)"
+  >
+    <option value="all">All outcomes</option>
+    <option value="success">Quorum met</option>
+    <option value="failed">Quorum failed</option>
+    <option value="rejected">Rejected</option>
+  </select>
+  <div
+    class="table-wrap"
+    role="region"
+    aria-label="Request history"
+    tabindex="0"
+  >
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Result</th>
+          <th scope="col">Agreement</th>
+          <th scope="col">Duration</th>
+          <th scope="col">Time</th>
+          <th scope="col">Details</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (record of filteredHistory(); track record.id) {
+        <tr>
+          <td>
+            <span
+              class="status"
+              [class.online]="record.success"
+              [class.failed]="!record.success"
+            >
+              {{ requestOutcome(record) }}
+            </span>
+          </td>
+          <td>
+            {{ record.agreeingProviders }} / {{ record.totalProviders }} {{
+            record.details?.consensus?.agreement === 'support' ? (record.success
+            ? 'providers support the selected height' : 'providers support a
+            selected height') : 'providers agree exactly' }}
+          </td>
+          <td>{{ record.durationMs | number: '1.0-0' }} ms</td>
+          <td><time>{{ record.timestamp | date: 'medium' }}</time></td>
+          <td>
+            <button
+              type="button"
+              class="button secondary"
+              (click)="showDetails(record)"
+            >
+              View details
+            </button>
+          </td>
+        </tr>
+        } @empty {
+        <tr>
+          <td colspan="5" class="empty">No requests match this filter.</td>
+        </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+  }
+</section>
+
+} @else if (error()) { <a routerLink="/">Back to listeners</a> }

@@ -1,0 +1,9 @@
+{
+  "name": "blockchain",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/blockchain/src",
+  "projectType": "library",
+  "tags": ["scope:blockchain"],
+  "// targets": "to see all targets run: nx show project blockchain --web",
+  "targets": {}
+}

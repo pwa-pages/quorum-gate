@@ -1,0 +1,66 @@
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>QuorumGate</h1>
+      <span>Gateway administration</span>
+    </div>
+    <nav class="sidebar-nav" aria-label="Main navigation">
+      <span class="nav-heading">Administration</span>
+      <a
+        routerLink="/"
+        routerLinkActive="active"
+        [routerLinkActiveOptions]="{ exact: true }"
+        [class.section-active]="router.url.startsWith('/listeners/')"
+        ariaCurrentWhenActive="page"
+      >
+        <svg lucideServer aria-hidden="true"></svg> RPC listeners
+      </a>
+      <a
+        routerLink="/configuration"
+        routerLinkActive="active"
+        ariaCurrentWhenActive="page"
+      >
+        <svg lucideSettings2 aria-hidden="true"></svg> Configuration
+      </a>
+      @if (developerMode()) {
+      <span class="nav-heading">Developer</span>
+      <a
+        routerLink="/developer/playground"
+        routerLinkActive="active"
+        ariaCurrentWhenActive="page"
+      >
+        RPC Playground
+      </a>
+      }
+    </nav>
+    <div class="sidebar-auth">
+      <label for="api-token">Management API token</label>
+      <input
+        id="api-token"
+        type="password"
+        autocomplete="current-password"
+        [formControl]="token"
+        placeholder="Enter configured bearer token"
+      />
+      <button type="button" class="button secondary" (click)="connect()">
+        Connect
+      </button>
+    </div>
+  </aside>
+  <div class="workspace">
+    <div class="workspace-content">
+      @if (!session.token()) {
+      <section class="panel connect-panel">
+        <h2>Management API connection</h2>
+        <p>
+          Set <code>managementApi.bearerToken</code> in
+          <code>quorumgate.json</code> or provide
+          <code>QUORUMGATE_API_TOKEN</code> when starting the gateway.
+        </p>
+      </section>
+      } @else {
+      <main><router-outlet /></main>
+      }
+    </div>
+  </div>
+</div>

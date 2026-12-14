@@ -1,0 +1,16 @@
+{
+  "host": "localhost",
+  "port": 8080,
+  "databasePath": "./data/quorumgate.sqlite",
+  "logLevel": "info",
+  "monitoringRetention": 1,
+  "managementApi": {
+    "bearerToken": "testtesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttest",
+    "allowPrivateUpstreams": false
+  },
+  "maxRequestBytes": 1048576,
+  "maxResponseBytes": 4194304,
+  "maxConcurrentUpstreamRequests": 32,
+  "monitoringQueueSize": 1000,
+  "developerMode": true
+}

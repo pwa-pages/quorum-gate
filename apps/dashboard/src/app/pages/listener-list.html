@@ -1,0 +1,143 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (busy()) {
+<div class="notice">Refreshing gateway data…</div>
+}
+<section class="section-heading">
+  <div>
+    <h2>RPC listeners</h2>
+    <p class="muted section-description">
+      Manage a listener or view its request history.
+    </p>
+  </div>
+  <div class="actions">
+    <button
+      type="button"
+      class="button secondary"
+      (click)="exportConfiguration()"
+    >
+      <svg lucideDownload aria-hidden="true"></svg>
+      Export configuration
+    </button>
+    <button type="button" class="button secondary" routerLink="/configuration">
+      <svg lucideUpload aria-hidden="true"></svg>
+      Import configuration
+    </button>
+    <button type="button" class="button" (click)="newListener()">
+      <svg lucidePlus aria-hidden="true"></svg>
+      New listener
+    </button>
+  </div>
+</section>
+
+<section class="table-wrap" aria-label="RPC listeners" tabindex="0">
+  <table class="data-table listener-table">
+    <thead>
+      <tr>
+        <th scope="col">Listener / RPC path</th>
+        <th scope="col">Status</th>
+        <th scope="col">Chain</th>
+        <th scope="col">Quorum</th>
+        <th scope="col">Providers</th>
+        <th scope="col">Verified</th>
+        <th scope="col">Failed</th>
+        <th scope="col">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (listener of listeners(); track listener.id) {
+      <tr>
+        <td>
+          <button
+            class="listener-name"
+            type="button"
+            (click)="openListener(listener, 'manage')"
+          >
+            {{ listener.name }}
+          </button>
+          <span class="cell-detail">/rpc/{{ listener.slug }}</span>
+        </td>
+        <td>
+          <span class="status" [class.online]="listener.enabled"
+            >{{ listener.enabled ? 'Enabled' : 'Disabled' }}</span
+          >
+        </td>
+        <td>{{ listener.blockchain | uppercase }}</td>
+        <td>
+          {{ listener.quorum }} @if (listener.enabled && !listener.quorumValid)
+          { <span class="status failed">Invalid quorum</span> }
+        </td>
+        <td>{{ listener.providerAvailability }}</td>
+        <td>{{ listener.successfulVerifications }}</td>
+        <td>{{ listener.failedVerifications }}</td>
+        <td>
+          <div class="row-actions">
+            <button
+              type="button"
+              class="text-button"
+              (click)="openListener(listener, 'manage')"
+            >
+              <svg lucideSettings2 aria-hidden="true"></svg>
+              Manage
+            </button>
+            <button
+              type="button"
+              class="text-button"
+              (click)="openListener(listener, 'history')"
+            >
+              <svg lucideClock aria-hidden="true"></svg>
+              History
+            </button>
+            <button
+              type="button"
+              class="text-button"
+              (click)="copyUrl(listener)"
+            >
+              <svg lucideCopy aria-hidden="true"></svg>
+              Copy RPC URL
+            </button>
+            <button
+              type="button"
+              class="text-button"
+              (click)="editListener(listener)"
+            >
+              <svg lucidePencil aria-hidden="true"></svg>
+              Edit
+            </button>
+            <button
+              type="button"
+              class="text-button"
+              (click)="toggleListener(listener)"
+            >
+              <svg lucidePower aria-hidden="true"></svg>
+              {{ listener.enabled ? 'Disable' : 'Enable' }}
+            </button>
+            <button
+              type="button"
+              class="text-button danger-text"
+              (click)="removeListener(listener)"
+            >
+              <svg lucideTrash aria-hidden="true"></svg>
+              Delete
+            </button>
+          </div>
+        </td>
+      </tr>
+      } @empty {
+      <tr>
+        <td colspan="8" class="empty" aria-live="polite">
+          @if (!loaded() && busy()) {
+          Loading RPC listeners…
+          } @else if (error()) {
+          Listener list unavailable. The dashboard will retry automatically.
+          } @else if (loaded()) {
+          No RPC listeners configured. Create a listener, then add endpoints.
+          } @else {
+          Listener list has not loaded yet.
+          }
+        </td>
+      </tr>
+      }
+    </tbody>
+  </table>
+</section>

@@ -1,0 +1,21 @@
+{
+  "name": "@pebblerye/quorum-gate",
+  "version": "0.1.0-beta.0",
+  "description": "A self-hosted JSON-RPC quorum gateway",
+  "license": "MIT",
+  "bin": {
+    "quorum-gate": "./cli.cjs"
+  },
+  "files": [
+    "cli.cjs",
+    "main.js"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8",
+    "jsonc-parser": "^3.3.1"
+  }
+}

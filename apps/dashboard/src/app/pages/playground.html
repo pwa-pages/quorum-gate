@@ -1,0 +1,628 @@
+<section class="playground">
+  <header class="page-heading"><h2>RPC Playground</h2></header>
+
+  <section
+    class="panel configuration-panel"
+    aria-label="Playground configuration"
+  >
+    <div class="configuration-grid">
+      <label class="compact-control">
+        Listener
+        <select
+          [ngModel]="session.selectedListenerId()"
+          (ngModelChange)="selectListener($event)"
+          [disabled]="session.running()"
+        >
+          <option value="">Select listener</option>
+          @for (listener of session.listeners(); track listener.id) {
+          <option [value]="listener.id">{{ listener.name }}</option>
+          }
+        </select>
+      </label>
+
+      <div class="provider-control">
+        <span class="control-label">Endpoints</span>
+        <div class="provider-actions">
+          <button
+            type="button"
+            class="button small secondary"
+            (click)="selectAllProviders()"
+          >
+            Select all endpoints
+          </button>
+          <button
+            type="button"
+            class="button small secondary"
+            (click)="clearProviders()"
+          >
+            Clear
+          </button>
+        </div>
+        <div class="provider-list">
+          @for (provider of currentListener()?.endpoints ?? []; track
+          provider.id) {
+          <label class="provider-item">
+            <input
+              type="checkbox"
+              [checked]="session.selectedProviderIds().includes(provider.id)"
+              (change)="toggleProvider(provider.id)"
+            />
+            <span>
+              {{ provider.name || provider.id }}
+              @if (!provider.enabled) { <small>(disabled)</small> }
+            </span>
+          </label>
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="discovery-controls">
+      <div class="reference-control">
+        <label class="compact-control">
+          Reference block
+          <input
+            type="number"
+            min="0"
+            [(ngModel)]="referenceHeightOverride"
+            placeholder="Automatic"
+          />
+        </label>
+        <div class="discovery-action">
+          <button
+            type="button"
+            class="button primary"
+            [disabled]="session.selectedProviderIds().length === 0 || session.running()"
+            (click)="discover()"
+          >
+            Discover &amp; Generate Requests
+          </button>
+          <span class="discovery-hint">
+            Click Discover &amp; Generate Requests to make all tests available.
+          </span>
+        </div>
+        @if (session.discovery(); as discovery) {
+        <code class="reference-hash">
+          Block {{ discovery.referenceHeight }} ·
+          {{ discovery.discoveryProviderName || 'Provider unavailable' }} ·
+          {{ discovery.transactionCount ?? 0 }} transactions ·
+          {{ session.testCases().length }} requests
+        </code>
+        }
+      </div>
+      <details class="advanced-settings">
+        <summary>Advanced settings</summary>
+        <label
+          >Evaluation quorum
+          <input
+            type="number"
+            min="1"
+            step="1"
+            [ngModel]="session.evaluationQuorum()"
+            (ngModelChange)="session.evaluationQuorum.set($event)"
+          />
+        </label>
+        <label
+          >Request timeout (ms)
+          <input type="number" min="100" max="120000" [(ngModel)]="timeoutMs" />
+        </label>
+        <span
+          >Automatic reference offset: {{ referenceHeightOffset }} blocks</span
+        >
+      </details>
+    </div>
+  </section>
+
+  <section class="panel catalogue-panel">
+    <div class="catalogue-toolbar">
+      <input
+        type="search"
+        [ngModel]="session.search()"
+        (ngModelChange)="session.search.set($event)"
+        placeholder="Search RPC methods"
+      />
+      <button
+        type="button"
+        class="button secondary"
+        [disabled]="session.productionTestRunning() || !canRunSelected()"
+        (click)="runProduction()"
+      >
+        Test Production selected
+      </button>
+      <button
+        type="button"
+        class="button secondary"
+        [disabled]="session.productionTestRunning() || !canRunAll()"
+        (click)="runProductionAll()"
+      >
+        Test Production all
+      </button>
+      @if (session.productionTestRunning()) {
+      <button type="button" class="button danger" (click)="cancelProduction()">
+        Cancel production test
+      </button>
+      }
+      <button
+        type="button"
+        class="button primary"
+        [disabled]="!canRunSelected()"
+        (click)="run()"
+      >
+        Run selected
+      </button>
+      <button
+        type="button"
+        class="button secondary"
+        [disabled]="!canRunAll()"
+        (click)="runAll()"
+      >
+        Run all
+      </button>
+      @if (session.running() && session.executionId()) {
+      <button type="button" class="button danger" (click)="cancel()">
+        Cancel
+      </button>
+      }
+      <details class="export-menu">
+        <summary class="button secondary">Export results</summary>
+        <button type="button" (click)="exportChoice('selected')">
+          Selected requests
+        </button>
+        <button type="button" (click)="exportChoice('remaining')">
+          Remaining differences
+        </button>
+        <button type="button" (click)="exportChoice('all')">All results</button>
+      </details>
+      <details class="export-menu">
+        <summary class="button secondary">Export analysis</summary>
+        <button type="button" (click)="exportAnalysisChoice('selected')">
+          Selected requests
+        </button>
+        <button type="button" (click)="exportAnalysisChoice('remaining')">
+          Remaining differences
+        </button>
+        <button type="button" (click)="exportAnalysisChoice('all')">
+          All results
+        </button>
+      </details>
+    </div>
+
+    @if (statusMessage) {
+    <p class="status-message" role="status">{{ statusMessage }}</p>
+    }
+
+    @if (session.productionSupport(); as support) {
+    <section class="production-support-summary" aria-label="Production support summary">
+      <strong>Production coverage</strong>
+      <span>{{ support.playgroundMethods.length }} playground methods</span>
+      <span>{{ session.testCases().length }} request variants</span>
+      <span>{{ support.productionMethods.length }} production methods</span>
+      <span>{{ support.playgroundMethods.length - support.missingFromProduction.length }} supported playground methods</span>
+      <span>{{ support.missingFromProduction.length }} methods missing</span>
+      <span>{{ support.missingFromPlayground.length }} production-only methods</span>
+      @if (support.missingFromPlayground.length) {
+      <details>
+        <summary>Production methods without playground coverage</summary>
+        @for (method of support.missingFromPlayground; track method) {
+        <code>{{ method }}</code>
+        }
+      </details>
+      }
+    </section>
+    }
+
+    <div class="test-table-wrap">
+      <table class="test-table">
+        <thead>
+          <tr>
+            <th class="selection-column">Select</th>
+            <th class="method-column">RPC method and description</th>
+            <th class="success-column">Successful responses</th>
+            <th class="comparison-column">Comparison result</th>
+            <th class="difference-column">JSON differences</th>
+            <th class="support-column">Production Support</th>
+            <th class="production-test-column">Production Test</th>
+            <th class="action-column">Run</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (testCase of visibleTestCases(); track testCase.id) { @let result
+          = latest(testCase.id);
+          <tr
+            class="test-row"
+            [class.expanded]="expandedTestCases.has(testCase.id)"
+          >
+            <td>
+              <input
+                type="checkbox"
+                [checked]="testCase.selected"
+                (change)="toggleTestCase(testCase)"
+              />
+            </td>
+            <td>
+              <button
+                type="button"
+                class="row-toggle"
+                (click)="toggleExpanded(testCase.id)"
+              >
+                {{ expandedTestCases.has(testCase.id) ? '−' : '+' }}
+              </button>
+              <strong>{{ testCase.method }}</strong>
+              <span class="method-description">{{ testCase.name }}</span>
+              @if (testCase.unavailableReason) {
+              <small class="unavailable-message">{{ testCase.unavailableReason }}</small>
+              }
+            </td>
+            <td>
+              @if (status(testCase.id) === 'running') { Running } @else if
+              (result) { {{ result.successfulResponseCount }} of {{
+              result.selectedProviderCount }} } @else { — }
+            </td>
+            <td>
+              <span class="result-status comparison-status" [attr.data-status]="status(testCase.id)">
+                {{ statusLabel(testCase.id) }}
+              </span>
+              @if (result &&
+              !hasCurrentResult(testCase)) {
+              <small>Previous request</small>
+              }
+              @if (result) {
+                @let evaluation = consensus(result);
+                @if (evaluation?.status === 'evaluated') {
+                <small class="result-status consensus-status" [attr.data-status]="evaluation.state">Consensus: {{ evaluation.state }}</small>
+                } @else if (evaluation?.status === 'not-implemented') {
+                <small>Consensus: Not implemented</small>
+                } @else if (evaluation?.status === 'invalid-quorum' || evaluation?.status === 'error') {
+                <small>Consensus: unavailable</small>
+                }
+              }
+            </td>
+            <td>
+              @if (result) { {{ result.normalizedDifferences.differences.length
+              }} remaining
+              <small>{{ result.resolvedDifferences.length }} normalized</small>
+              } @else { — }
+            </td>
+            <td>
+              <span class="support-status" [attr.data-status]="productionSupportStatus(testCase)">
+                {{ productionSupportStatusLabel(testCase) }}
+              </span>
+            </td>
+            <td>
+              <span class="result-status production-status" [attr.data-status]="productionStatus(testCase.id)">
+                {{ productionStatusLabel(testCase.id) }}
+              </span>
+              @if (latestProduction(testCase.id) && !hasCurrentProductionResult(testCase)) {
+              <small>Previous request</small>
+              }
+              @if (latestProduction(testCase.id)?.jsonRpcError; as rpcError) {
+              <small>JSON-RPC {{ rpcError.code }}: {{ rpcError.message }}</small>
+              }
+            </td>
+            <td class="action-cell">
+              <button
+                type="button"
+                class="button small"
+                [disabled]="!canRunTestCase(testCase)"
+                (click)="run([testCase])"
+              >
+                Run
+              </button>
+              <button
+                type="button"
+                class="button small secondary"
+                [disabled]="session.productionTestRunning() || !canRunTestCase(testCase)"
+                (click)="runProduction([testCase])"
+              >
+                Test Production
+              </button>
+            </td>
+          </tr>
+
+          @if (expandedTestCases.has(testCase.id)) {
+          <tr class="detail-row">
+            <td colspan="8">
+              @let productionResult = latestProduction(testCase.id);
+              <section class="production-test-section">
+                <h3>Production implementation</h3>
+                <p>
+                  <strong>Production support:</strong>
+                  {{ productionSupportStatusLabel(testCase) }}
+                </p>
+                @if (session.productionSupport()?.methods; as methods) {
+                  @for (supportMethod of methods; track supportMethod.method) {
+                    @if (supportMethod.method === testCase.method && supportMethod.capabilities; as capabilities) {
+                    <details>
+                      <summary>Production implementation details</summary>
+                      <p><strong>Method registration:</strong> {{ capabilities.methodRegistered ? 'Registered' : 'Not registered' }}</p>
+                      <p><strong>Parameter support:</strong> {{ capabilities.parameterVariantSupport }}</p>
+                      <p><strong>Request validation:</strong> {{ capabilities.requestValidation.description }} (generic: {{ capabilities.requestValidation.generic }}, method-specific: {{ capabilities.requestValidation.methodSpecific }})</p>
+                      <p><strong>Response validation:</strong> {{ capabilities.responseValidation.description }} (generic: {{ capabilities.responseValidation.generic }}, method-specific: {{ capabilities.responseValidation.methodSpecific }})</p>
+                      <p><strong>Normalization rules:</strong> {{ capabilities.normalizationRules | json }}</p>
+                      <p><strong>Excluded JSON paths:</strong> {{ capabilities.excludedJsonPaths.join(', ') || 'None' }}</p>
+                      <p><strong>Consensus strategy:</strong> {{ capabilities.consensusStrategy }} ({{ capabilities.consensusStrategyKind }})</p>
+                      <p><strong>Restrictions:</strong> {{ capabilities.restrictions.join('; ') }}</p>
+                    </details>
+                    }
+                  }
+                }
+                @if (productionResult) {
+                <h3>Production test</h3>
+                <p>
+                  <strong>Status:</strong> {{ productionStatusLabel(testCase.id) }} ·
+                  <strong>Listener:</strong> {{ productionResult.listener.name }} ·
+                  <strong>Quorum:</strong> {{ productionResult.listener.quorum }} ·
+                  <strong>Enabled providers:</strong> {{ productionResult.listener.enabledProviderCount }} ·
+                  <strong>Timeout:</strong> {{ productionResult.listener.timeoutMs }} ms
+                </p>
+                <p>
+                  <strong>Timestamp:</strong> {{ productionResult.executionTimestamp }} ·
+                  <strong>HTTP:</strong> {{ productionResult.httpStatus ?? 'N/A' }} ·
+                  <strong>Duration:</strong> {{ productionResult.durationMs }} ms ·
+                  <strong>Response size:</strong> {{ productionResult.responseSize }} bytes
+                </p>
+                @if (!hasCurrentProductionResult(testCase)) {
+                <p class="stale-result">Previous result: the request or listener has changed.</p>
+                }
+                @if (productionResult.transportError) {
+                <p class="provider-error">{{ productionResult.transportError }}</p>
+                }
+                @if (productionResult.rawResponse) {
+                <details>
+                  <summary>Client-facing JSON-RPC response</summary>
+                  <pre>{{ productionResult.rawResponse }}</pre>
+                </details>
+                <div class="response-actions">
+                  <button type="button" class="button small" (click)="copy(productionResult.rawResponse)">Copy response</button>
+                  <button type="button" class="button small" (click)="download(testCase.id + '-production.json', productionResult.rawResponse)">Download response</button>
+                </div>
+                }
+                } @else {
+                <p>Not tested through the production RPC endpoint.</p>
+                }
+              </section>
+              @if (result) {
+              <section class="comparison-summary">
+                <h3>Comparison summary</h3>
+                <p class="result-status comparison-status" [attr.data-status]="result.status">
+                  {{ statusLabelFor(result.status) }}
+                </p>
+                @if (result.error) {
+                <p class="request-error">{{ result.error.message }}</p>
+                }
+                <div class="summary-metrics">
+                  <span
+                    ><strong>{{ result.selectedProviderCount }}</strong>
+                    selected</span
+                  >
+                  <span
+                    ><strong>{{ result.successfulResponseCount }}</strong>
+                    successful</span
+                  >
+                  <span
+                    ><strong>{{ result.failedProviderCount }}</strong>
+                    failed</span
+                  >
+                  <span
+                    ><strong
+                      >{{ result.rawDifferences.differences.length }}</strong
+                    >
+                    raw differences</span
+                  >
+                  <span
+                    ><strong
+                      >{{ result.normalizedDifferences.differences.length
+                      }}</strong
+                    >
+                    remaining</span
+                  >
+                </div>
+                @if (!hasCurrentResult(testCase)) {
+                <p class="stale-result">
+                  These results are from an earlier request or execution and may
+                  not reflect the latest run.
+                </p>
+                }
+              </section>
+
+              <section class="consensus-summary">
+                <h3>Consensus evaluation</h3>
+                @let evaluation = consensus(result);
+                @if (evaluation?.status === 'evaluated') {
+                <p>
+                  <strong class="result-status consensus-status" [attr.data-status]="evaluation.state">{{ evaluation.state }}</strong> · Strategy:
+                  {{ evaluation.strategy }} · Quorum: {{ evaluation.quorum }}
+                </p>
+                <p>
+                  Supporting providers:
+                  @for (providerId of evaluation.supportingEndpoints; track providerId; let last = $last) {
+                    {{ providerName(result, providerId) }}@if (!last) {, }
+                  } @empty { None }
+                </p>
+                @if (evaluation.state === 'accepted' && evaluation.endpointId) {
+                <p>Selected provider: {{ providerName(result, evaluation.endpointId) }}</p>
+                <details>
+                  <summary>Selected response</summary>
+                  <pre>{{ evaluation.selectedResponse }}</pre>
+                </details>
+                } @else if (evaluation.reason) {
+                <p>Rejection reason: {{ evaluation.reason }}</p>
+                }
+                } @else if (evaluation?.status === 'not-implemented') {
+                <p>Not implemented</p>
+                } @else if (evaluation?.status === 'invalid-quorum' || evaluation?.status === 'error') {
+                <p>{{ evaluation.reason }}</p>
+                } @else {
+                <p>Not evaluated</p>
+                }
+              </section>
+
+              <section class="difference-section">
+                <h3>JSON differences</h3>
+                @if (result.rawDifferences.differences.length === 0) {
+                <p>
+                  No structural JSON differences between successful responses.
+                </p>
+                } @else {
+                <div class="difference-scroll">
+                  <table class="difference-table">
+                    <thead>
+                      <tr>
+                        <th>Path</th>
+                        @for (provider of result.selectedProviders; track
+                        provider.id) {
+                        <th>{{ provider.name || provider.id }}</th>
+                        }
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (difference of result.rawDifferences.differences;
+                      track difference.path) {
+                      <tr>
+                        <td><code>{{ difference.path }}</code></td>
+                        @for (provider of result.selectedProviders; track
+                        provider.id) {
+                        <td>
+                          {{ differenceValue(result, difference, provider.id) }}
+                        </td>
+                        }
+                      </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                @if (result.rawDifferences.truncated ||
+                result.normalizedDifferences.truncated) {
+                <p class="truncated-warning">
+                  Comparison reached its inspection limit; displayed differences
+                  may be incomplete.
+                </p>
+                } } @if (result.resolvedDifferences.length > 0) {
+                <p>
+                  <strong
+                    >Resolved by existing production normalization:</strong
+                  >
+                  @for (difference of result.resolvedDifferences; track
+                  difference.path; let last = $last) {
+                  <code>{{ difference.path }}@if (!last) {, }</code>
+                  }
+                </p>
+                } @if (result.normalizationRules.length > 0) {
+                <p>
+                  <strong>Applied production normalization rules:</strong> {{
+                  result.normalizationRules | json }}
+                </p>
+                }
+              </section>
+
+              <section class="response-section">
+                <h3>Provider responses</h3>
+                @for (entry of providerOutcomes(result); track
+                entry.selected.id) {
+                <details class="provider-response">
+                  <summary>
+                    {{ entry.selected.name }} · {{ entry.result?.status ?? 'not
+                    dispatched' }} · HTTP {{ entry.result?.httpStatus ?? '—' }}
+                    · {{ formatDuration(entry.result?.durationMs) }} · {{
+                    entry.result?.responseSize ?? 0 }} bytes
+                  </summary>
+                  @if (entry.result?.transportError) {
+                  <p class="provider-error">
+                    {{ entry.result.transportError }}
+                  </p>
+                  } @if (entry.result?.incomplete) {
+                  <p class="truncated-warning">
+                    Response is incomplete due to the configured response limit.
+                  </p>
+                  } @if (entry.result?.rawResponse) {
+                  <pre>{{ rawPreview(result, entry.selected.id) }}</pre>
+                  @if (entry.result.normalizedResponse) {
+                  <details>
+                    <summary>Normalized response preview</summary>
+                    <pre>{{ entry.result.normalizedResponse }}</pre>
+                  </details>
+                  }
+                  <div class="response-actions">
+                    <button
+                      type="button"
+                      class="button small"
+                      (click)="copy(entry.result.rawResponse)"
+                    >
+                      Copy raw
+                    </button>
+                    <button
+                      type="button"
+                      class="button small"
+                      (click)="download(testCase.id + '-' + entry.selected.id + '.json', entry.result.rawResponse)"
+                    >
+                      Download raw
+                    </button>
+                  </div>
+                  }
+                </details>
+                }
+              </section>
+              } @else {
+              <p>Run this request to compare endpoint responses.</p>
+              }
+
+              <section class="request-section">
+                <h3>Editable RPC request</h3>
+                <p>
+                  Edit the JSON-RPC request below to change subsequent
+                  executions. Changes apply to the next run only.
+                </p>
+                @if (isRequestModified(testCase)) {
+                <span class="modified-indicator">Modified</span>
+                }
+                <textarea
+                  rows="7"
+                  spellcheck="false"
+                  [ngModel]="requestJson(testCase)"
+                  (ngModelChange)="updateRequest(testCase, $event)"
+                ></textarea>
+                @if (session.requestValidationErrors()[testCase.id]) {
+                <p class="request-error">
+                  {{ session.requestValidationErrors()[testCase.id] }}
+                </p>
+                }
+                <div class="request-actions">
+                  <button
+                    type="button"
+                    class="button secondary"
+                    (click)="restore(testCase)"
+                  >
+                    Restore original request
+                  </button>
+                  <button
+                    type="button"
+                    class="button secondary"
+                    (click)="copyJson(testCase)"
+                  >
+                    Copy JSON
+                  </button>
+                  <button
+                    type="button"
+                    class="button secondary"
+                    (click)="exportFixture(testCase)"
+                  >
+                    Export fixture
+                  </button>
+                  <button
+                    type="button"
+                    class="button secondary"
+                    [disabled]="!latest(testCase.id)"
+                    (click)="exportAnalysisFixture(testCase)"
+                  >
+                    Export analysis
+                  </button>
+                </div>
+              </section>
+            </td>
+          </tr>
+          } }
+        </tbody>
+      </table>
+    </div>
+  </section>
+</section>

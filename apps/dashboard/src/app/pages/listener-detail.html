@@ -1,0 +1,218 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (busy()) {
+<div class="notice">Refreshing gateway data…</div>
+} @if (selectedListener(); as listener) {
+<section class="management-grid">
+  <section class="listener-management">
+    <nav class="breadcrumbs" aria-label="Breadcrumb">
+      <button type="button" class="text-button" (click)="showListenerList()">
+        RPC listeners
+      </button>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">{{ listener.name }}</span>
+    </nav>
+    <div class="section-heading listener-header">
+      <div>
+        <h2 class="page-heading">{{ listener.name }}</h2>
+        <p class="listener-meta">
+          <span>{{ listener.blockchain | uppercase }}</span
+          ><span class="listener-path">{{ listenerUrl(listener) }}</span>
+        </p>
+      </div>
+      <div class="actions">
+        <a class="button" [routerLink]="['/listeners', listener.id, 'performance']">Performance</a>
+        <button
+          type="button"
+          class="button"
+          (click)="editListener(listener)"
+          title="Edit listener configuration"
+        >
+          <svg lucidePencil aria-hidden="true"></svg>
+          Edit listener
+        </button>
+        <button
+          type="button"
+          class="button secondary"
+          (click)="showListenerList()"
+        >
+          <svg lucideArrowLeft aria-hidden="true"></svg>
+          Back to listeners
+        </button>
+      </div>
+    </div>
+    <dl class="listener-summary">
+      <div>
+        <dt>Required quorum</dt>
+        <dd>{{ listener.quorum }}</dd>
+      </div>
+      <div>
+        <dt>Enabled endpoints</dt>
+        <dd>
+          {{ enabledEndpointCount(listener) }} / {{ listener.endpoints.length }}
+        </dd>
+      </div>
+      <div>
+        <dt>Request timeout</dt>
+        <dd>{{ listener.timeoutMs | number }} ms</dd>
+      </div>
+    </dl>
+    @if (!listener.quorumValid) {
+    <p class="quorum-warning" role="status">
+      Invalid quorum: {{ listener.quorum }} must be a strict majority of the {{
+      enabledEndpointCount(listener) }} enabled endpoints and cannot exceed
+      their number. An enabled listener cannot serve requests until corrected.
+    </p>
+    }
+    <div class="section-heading endpoint-heading">
+      <div>
+        <h3>Upstream RPC endpoints</h3>
+        <p class="muted section-description">
+          All enabled endpoints participate equally in quorum verification.
+        </p>
+      </div>
+      <button
+        type="button"
+        class="button"
+        (click)="openEndpointEditor(listener)"
+        title="Add an upstream RPC endpoint"
+      >
+        <svg lucidePlus aria-hidden="true"></svg> Add endpoint
+      </button>
+    </div>
+    <div
+      class="table-wrap"
+      role="region"
+      aria-label="Upstream endpoints"
+      tabindex="0"
+    >
+      <table class="data-table endpoint-table">
+        <thead>
+          <tr>
+            <th scope="col">Endpoint</th>
+            <th scope="col">URL</th>
+            <th scope="col">Auth type</th>
+            <th scope="col">Administrative status</th>
+            <th scope="col">Provider health</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (endpoint of listener.endpoints; track endpoint.id) {
+          <tr>
+            <td><strong>{{ endpoint.name }}</strong></td>
+            <td class="endpoint-url">{{ endpoint.url }}</td>
+            <td>
+              {{ endpoint.authenticationType === 'bearer' ? 'Bearer' :
+              endpoint.authenticationType === 'basic' ? 'Basic' :
+              endpoint.authenticationConfigured ? 'Configured' : 'None' }}
+            </td>
+            <td>
+              <span class="status">
+                {{ endpoint.enabled ? 'Enabled' : 'Disabled' }}
+              </span>
+            </td>
+            <td>
+              @if (endpointResults()[endpoint.id]; as result) {
+              <span
+                class="status"
+                [class.online]="result.success"
+                [class.failed]="!result.success"
+                >{{ result.success ? 'Test passed' : 'Test failed' }}</span
+              >
+              @if (result.success && result.latencyMs !== null &&
+              result.latencyMs !== undefined) {
+              <span class="health-meta"
+                >{{ result.latencyMs | number: '1.0-0' }} ms</span
+              >
+              } } @else if (endpointHealth()[endpoint.id]; as health) {
+              <span
+                class="status"
+                [class.online]="!health.lastError && health.lastSuccessAt"
+                [class.failed]="health.lastError"
+              >
+                {{ health.lastError ? 'Last request failed' :
+                health.lastSuccessAt ? 'Last request succeeded' : 'Not tested'
+                }}
+              </span>
+              @if (!health.lastError && health.lastSuccessAt &&
+              health.lastLatencyMs !== null) {
+              <span class="health-meta"
+                >{{ health.lastLatencyMs | number: '1.0-0' }} ms · {{
+                health.lastSuccessAt | date: 'short' }}</span
+              >
+              } } @else { <span class="status">Not tested</span> } @if
+              (healthFailureReason(endpoint.id); as reason) {
+              <button
+                type="button"
+                class="health-reason"
+                [title]="reason"
+                [attr.aria-label]="'Failure details: ' + reason"
+                (click)="showFailureDetails(failureDialog, reason)"
+              >
+                Failure details
+              </button>
+              }
+            </td>
+            <td>
+              <div class="row-actions">
+                <button
+                  class="button secondary action-button"
+                  type="button"
+                  (click)="testEndpoint(endpoint)"
+                  title="Test endpoint connectivity"
+                  [attr.aria-label]="'Test ' + endpoint.name"
+                >
+                  <svg lucideActivity aria-hidden="true"></svg>
+                  Test
+                </button>
+                <button
+                  class="button secondary action-button"
+                  type="button"
+                  (click)="openEndpointEditor(listener, endpoint)"
+                  title="Edit endpoint"
+                  [attr.aria-label]="'Edit ' + endpoint.name"
+                >
+                  <svg lucidePencil aria-hidden="true"></svg>
+                  Edit
+                </button>
+                <button
+                  class="button secondary action-button danger-text"
+                  type="button"
+                  (click)="deleteEndpoint(endpoint)"
+                  title="Remove endpoint"
+                  [attr.aria-label]="'Remove ' + endpoint.name"
+                >
+                  <svg lucideTrash aria-hidden="true"></svg>
+                  Remove
+                </button>
+              </div>
+            </td>
+          </tr>
+          } @empty {
+          <tr>
+            <td colspan="6" class="empty">No upstream endpoints configured.</td>
+          </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+    <dialog
+      #failureDialog
+      class="failure-dialog"
+      aria-labelledby="failure-dialog-title"
+    >
+      <h3 id="failure-dialog-title">Failure details</h3>
+      <p>{{ selectedFailureReason() }}</p>
+      <button
+        type="button"
+        class="button secondary"
+        autofocus
+        (click)="failureDialog.close()"
+      >
+        Close
+      </button>
+    </dialog>
+  </section>
+</section>
+} @else if (error()) { <a routerLink="/">Back to listeners</a> }

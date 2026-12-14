@@ -1,0 +1,107 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (busy()) {
+<div class="notice">Refreshing gateway data…</div>
+}
+<section class="management-grid">
+  @if (ready()) {
+  <section class="panel listener-editor">
+    <div class="section-heading compact">
+      <div>
+        <h2>{{ editingId() ? 'Edit listener' : 'Create listener' }}</h2>
+      </div>
+      <button
+        type="button"
+        class="button secondary"
+        [disabled]="busy()"
+        (click)="cancelListenerEdit()"
+      >
+        <svg lucideArrowLeft aria-hidden="true"></svg>
+        Back to listeners
+      </button>
+    </div>
+    <div>
+      <div class="form-grid" [formGroup]="listenerForm">
+        <label>
+          Display name
+          <input name="name" required formControlName="name" />
+        </label>
+        <label>
+          URL slug
+          <input
+            name="slug"
+            required
+            pattern="[a-z0-9][a-z0-9-]{0,62}"
+            formControlName="slug"
+          />
+        </label>
+        <label>
+          Blockchain
+          <select name="blockchain" formControlName="blockchain">
+            @for (blockchain of blockchains(); track blockchain.id) {
+            <option [value]="blockchain.id">{{ blockchain.name }}</option>
+            }
+          </select>
+        </label>
+        <label>
+          Required quorum
+          <input
+            name="quorum"
+            type="number"
+            min="1"
+            required
+            formControlName="quorum"
+          />
+        </label>
+        <label>
+          Request timeout (ms)
+          <input
+            name="timeoutMs"
+            type="number"
+            min="100"
+            max="120000"
+            required
+            formControlName="timeoutMs"
+          />
+        </label>
+        <label class="checkbox-label">
+          <input name="enabled" type="checkbox" formControlName="enabled" />
+          Enable after saving
+        </label>
+        <label class="checkbox-label">
+          <input name="diagnosticResponses" type="checkbox" formControlName="diagnosticResponses" />
+          Save response diagnostics for this listener
+        </label>
+      </div>
+      <p class="hint">Stores upstream JSON responses for successful and failed verifications. Responses may contain sensitive data.</p>
+      <p class="hint">
+        For an enabled listener, quorum must be greater than half of all enabled
+        endpoints and no greater than their total.
+      </p>
+      <div class="form-actions">
+        <button
+          class="button"
+          type="button"
+          [disabled]="busy()"
+          (click)="saveListener()"
+        >
+          <svg lucideSave aria-hidden="true"></svg>
+          {{ editingId() ? 'Save listener' : 'Create listener' }}
+        </button>
+        <button
+          class="button secondary"
+          type="button"
+          [disabled]="busy()"
+          (click)="cancelListenerEdit()"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  </section>
+  } @else if (error()) {
+  <button type="button" class="button secondary" (click)="cancelListenerEdit()">
+    Back to listeners
+  </button>
+  }
+</section>
