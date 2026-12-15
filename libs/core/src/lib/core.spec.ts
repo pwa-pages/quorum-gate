@@ -16,11 +16,13 @@ import {
 describe('strict JSON utilities', () => {
   it('traverses nested values using stable object and array paths', () => {
     const root = parseTree('{"items":[{"hash":"0xabc"}]}');
-    expect(root).toBeDefined();
+    if (!root) {
+      throw new Error('Expected a parsed JSON tree');
+    }
     const paths: string[] = [];
-    traverseJsonTree(root!, (_node, path) => paths.push(JSON.stringify(path)));
+    traverseJsonTree(root, (_node, path) => paths.push(JSON.stringify(path)));
     expect(paths).toContain('["items",0,"hash"]');
-    expect(findJsonTreeNodes(root!, ['items', 0, 'hash'])).toHaveLength(1);
+    expect(findJsonTreeNodes(root, ['items', 0, 'hash'])).toHaveLength(1);
   });
 
   it('reads and modifies arbitrary nested paths without losing siblings', () => {
@@ -196,7 +198,7 @@ describe('quorum decision', () => {
     ]) {
       expect(isValidQuorum(quorum, count)).toBe(false);
     }
-    for (const quorum of [3, 4, 5]) expect(isValidQuorum(quorum, 5)).toBe(true);
+    for (const quorum of [3, 4, 5]) {expect(isValidQuorum(quorum, 5)).toBe(true);}
   });
 
   it('accepts three identical, one differing and one missing response with quorum 3 of 5', () => {

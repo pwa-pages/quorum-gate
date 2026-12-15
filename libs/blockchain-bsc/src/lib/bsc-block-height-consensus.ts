@@ -8,6 +8,16 @@ import {
 
 const HEX_QUANTITY = /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/;
 
+function compareEndpointIds(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
+}
+
 export function isBlockHeight(value: unknown): value is string {
   return typeof value === 'string' && HEX_QUANTITY.test(value);
 }
@@ -19,15 +29,20 @@ export class BscBlockHeightConsensusStrategy implements ConsensusStrategy {
   evaluate(context: ConsensusContext): ConsensusDecision {
     const heights = context.responses.flatMap((response) => {
       const parsed = parseStrictJson(response.normalized);
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {return [];}
       const result = (parsed as Record<string, unknown>)['result'];
       return isBlockHeight(result)
         ? [{ ...response, height: BigInt(result), reported: result }]
         : [];
-    }).sort((a, b) =>
-      a.height > b.height ? -1 : a.height < b.height ? 1 :
-        a.endpointId < b.endpointId ? -1 : a.endpointId > b.endpointId ? 1 : 0,
-    );
+    }).sort((a, b) => {
+      if (a.height > b.height) {
+        return -1;
+      }
+      if (a.height < b.height) {
+        return 1;
+      }
+      return compareEndpointIds(a.endpointId, b.endpointId);
+    });
     const groups = verifyQuorum(
       heights, context.requiredQuorum, context.totalEndpoints,
     ).groups;
@@ -42,7 +57,7 @@ export class BscBlockHeightConsensusStrategy implements ConsensusStrategy {
       disagreeingEndpoints: [],
       diagnostics: {
         reportedHeights: Object.fromEntries(
-          [...heights].sort((a, b) => a.endpointId < b.endpointId ? -1 : a.endpointId > b.endpointId ? 1 : 0)
+          [...heights].sort((a, b) => compareEndpointIds(a.endpointId, b.endpointId))
             .map((item) => [item.endpointId, item.reported]),
         ),
         ...(heights.length ? {
@@ -55,8 +70,8 @@ export class BscBlockHeightConsensusStrategy implements ConsensusStrategy {
     if (heights.length + context.remainingEndpoints < context.requiredQuorum) {
       return { ...summary, state: 'rejected', reason: 'Insufficient valid height responses' };
     }
-    if (!context.finished) return { ...summary, state: 'pending' };
-    if (!selected) return { ...summary, state: 'rejected', reason: 'Insufficient valid height responses' };
+    if (!context.finished) {return { ...summary, state: 'pending' };}
+    if (!selected) {return { ...summary, state: 'rejected', reason: 'Insufficient valid height responses' };}
     const endpointId = heights.filter((item) => item.height === selected.height)
       .map((item) => item.endpointId).sort()[0];
     return { ...summary, state: 'accepted', endpointId };

@@ -66,7 +66,7 @@ function validateNode(node: JsonNode, text: string): void {
     return;
   }
 
-  for (const child of node.children ?? []) validateNode(child, text);
+  for (const child of node.children ?? []) {validateNode(child, text);}
 }
 
 function isExactSafeInteger(token: string): boolean {
@@ -76,12 +76,12 @@ function isExactSafeInteger(token: string): boolean {
     .split('e');
   const [whole, fraction = ''] = mantissa.split('.');
   let digits = (whole + fraction).replace(/^0+/, '');
-  if (!digits) return true;
+  if (!digits) {return true;}
   const trailingZeros = digits.match(/0+$/)?.[0].length ?? 0;
-  if (trailingZeros) digits = digits.slice(0, -trailingZeros);
+  if (trailingZeros) {digits = digits.slice(0, -trailingZeros);}
   const power = Number(exponent) - fraction.length + trailingZeros;
   if (!Number.isSafeInteger(power) || power < 0 || digits.length + power > 16)
-    return false;
+    {return false;}
   const integer = digits.padEnd(digits.length + power, '0');
   return integer.length < 16 || integer <= '9007199254740991';
 }
@@ -128,7 +128,7 @@ export function readJsonPath(value: unknown, path: JsonPath): unknown {
   let current = value;
   for (const segment of path) {
     if (Array.isArray(current) && typeof segment === 'number') {
-      if (!(segment in current)) return undefined;
+      if (!(segment in current)) {return undefined;}
       current = current[segment];
     } else if (
       current !== null &&
@@ -147,10 +147,10 @@ export function readJsonPath(value: unknown, path: JsonPath): unknown {
 }
 
 function isModifiableLocation(parsed: unknown, path: JsonPath): boolean {
-  if (path.length === 0) return false;
+  if (path.length === 0) {return false;}
   const parent = readJsonPath(parsed, path.slice(0, -1));
   const lastSegment = path[path.length - 1];
-  if (Array.isArray(parent)) return typeof lastSegment === 'number';
+  if (Array.isArray(parent)) {return typeof lastSegment === 'number';}
   return parent !== null && typeof parent === 'object' && typeof lastSegment === 'string';
 }
 
@@ -193,15 +193,25 @@ export function normalizeJson(
 }
 
 function sortObjectKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortObjectKeys);
+  if (Array.isArray(value)) {return value.map(sortObjectKeys);}
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value)
-        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .sort(([left], [right]) => compareStrings(left, right))
         .map(([key, child]) => [key, sortObjectKeys(child)]),
     );
   }
   return value;
+}
+
+function compareStrings(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
 }
 
 export function canonicalJson(
@@ -290,18 +300,12 @@ export function verifyQuorum<T>(
   }
   const groups = [...grouped.values()]
     .map((group) =>
-      group.sort((a, b) =>
-        a.endpointId < b.endpointId ? -1 : a.endpointId > b.endpointId ? 1 : 0,
-      ),
+      group.sort((a, b) => compareStrings(a.endpointId, b.endpointId)),
     )
     .sort(
       (a, b) =>
         b.length - a.length ||
-        (a[0].endpointId < b[0].endpointId
-          ? -1
-          : a[0].endpointId > b[0].endpointId
-            ? 1
-            : 0),
+        compareStrings(a[0].endpointId, b[0].endpointId),
     );
   const winning = groups.find((group) => group.length >= quorum);
   return {

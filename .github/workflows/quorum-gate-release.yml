@@ -56,10 +56,15 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+        
+      - name: Run tests
+        run: npx nx run-many -t test --skip-nx-cache
+
+      - name: Type check source
+        run: npx nx run-many -t typecheck --skip-nx-cache
 
       - name: Lint source
-        continue-on-error: true
-        run: npx nx run-many -t lint --skip-nx-cache
+        run: npx nx run-many -t lint --skip-nx-cache --max-warnings=0
 
       - name: Build gateway
         run: npx nx build gateway --configuration=production --skip-nx-cache
