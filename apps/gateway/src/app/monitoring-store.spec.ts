@@ -295,17 +295,6 @@ describe('monitoring API integration', () => {
         ],
       },
     ]);
-    repository.recordVerification({
-      listenerId: 'listener',
-      timestamp: '2000-01-01T00:00:00.000Z',
-      success: true,
-      agreeingProviders: 1,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    });
     monitoringStore.record(
       event({
         listenerId: 'listener',
@@ -423,7 +412,6 @@ describe('monitoring API integration', () => {
       expect(monitoringStore.providerHealth('listener')).toEqual([]);
       expect(monitoringStore.listFailureDiagnostics('listener')).toEqual([]);
       expect(monitoringStore.metrics()).toEqual({ records: 0, dropped: 0 });
-      expect(repository.getHistory('listener', 10)).toHaveLength(1);
       expect(repository.listListeners()).toHaveLength(1);
     } finally {
       await app.close();
@@ -531,7 +519,6 @@ describe('RPC monitoring integration', () => {
       expect(store.performance('rpc').overview.requestDuration.count).toBe(3);
       expect(store.providerHealth('rpc')[0].status).toBe('valid');
       expect(store.failureDiagnostics('rpc')).toHaveLength(1);
-      expect(repository.getHistory('rpc', 10)).toHaveLength(0);
       const rejected = await app.inject({
         method: 'POST',
         url: '/rpc/disagree',

@@ -2,469 +2,280 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { GatewayRepository } from './repository';
+
 import type { RpcListener } from '@quorum-gate/shared-types';
 
-describe('SQLite repository', () => {
-  it('initializes configuration storage without monitoring tables when disabled', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'quorumgate-config-only-'));
-    const path = join(directory, 'gateway.sqlite');
-    const repository = new GatewayRepository(path, {
-      monitoringEnabled: false,
-    });
+import { applyForwardMigrations } from './configuration-database';
+import {
+  monitoringDatabasePath,
+  openMonitoringDatabase,
+} from './monitoring-database';
+import { GatewayRepository } from './repository';
 
+const listener: RpcListener = {
+  id: 'preserved',
+  slug: 'preserved',
+  name: 'Preserved',
+  blockchain: 'bsc',
+  enabled: true,
+  quorum: 1,
+  timeoutMs: 2000,
+  endpoints: [
+    {
+      id: 'provider',
+      name: 'Provider',
+      url: 'https://provider.example/rpc',
+      enabled: true,
+      authentication: { type: 'bearer', token: 'provider-secret' },
+    },
+  ],
+};
+
+function temporaryDatabasePath(): { directory: string; path: string } {
+  const directory = mkdtempSync(join(tmpdir(), 'quorumgate-databases-'));
+  return { directory, path: join(directory, 'configuration.sqlite') };
+}
+
+function schemaVersion(path: string): number {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return Number(db.prepare('PRAGMA user_version').get()?.user_version);
+  } finally {
+    db.close();
+  }
+}
+
+describe('SQLite configuration and monitoring databases', () => {
+  it('creates fresh schemas and supports repeated startup', () => {
+    const { directory, path } = temporaryDatabasePath();
     try {
-      repository.saveListeners([
-        {
-          id: 'listener',
-          slug: 'listener',
-          name: 'Listener',
-          blockchain: 'bsc',
-          enabled: false,
-          quorum: 1,
-          timeoutMs: 1000,
-          endpoints: [],
-        },
-      ]);
-      expect(repository.listListeners()).toHaveLength(1);
-      expect(() => repository.getHistory('listener', 10)).toThrow(
-        'SQLite monitoring storage is disabled',
-      );
-    } finally {
+      const repository = new GatewayRepository(path);
+      repository.saveListeners([listener]);
       repository.close();
-    }
+      expect(schemaVersion(path)).toBe(1);
 
-    const database = new DatabaseSync(path);
-    try {
-      const tables = database
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .all()
-        .map((row) => row.name);
-      expect(tables).toContain('listeners');
-      expect(tables).not.toContain('verification_history');
-      expect(tables).not.toContain('failure_diagnostics');
+      const reopened = new GatewayRepository(path);
+      expect(reopened.listListeners()).toEqual([listener]);
+      const monitoringPath = monitoringDatabasePath(path);
+      const monitoring = openMonitoringDatabase(monitoringPath);
+      expect(schemaVersion(monitoringPath)).toBe(1);
+      monitoring.close();
+      reopened.close();
     } finally {
-      database.close();
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it('counts only the latest history rows without parsing details', () => {
-    const repository = new GatewayRepository(':memory:');
-    const record = {
-      listenerId: 'test',
-      timestamp: new Date().toISOString(),
-      success: true,
-      agreeingProviders: 1,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    };
-    for (let index = 0; index < 1001; index++) {
-      repository.recordVerification(record);
+  it('backs up and adopts beta configuration without changing listener JSON', () => {
+    const { directory, path } = temporaryDatabasePath();
+    const backupPath = `${path}.pre-schema-v1.bak`;
+    const rawConfig = JSON.stringify(listener);
+    try {
+      const beta = new DatabaseSync(path);
+      beta.exec(`
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_migrations VALUES (8);
+        CREATE TABLE listeners (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          config_json TEXT NOT NULL
+        );
+        CREATE TABLE verification_history (id INTEGER PRIMARY KEY, payload TEXT);
+        CREATE TABLE provider_health (endpoint_id TEXT PRIMARY KEY);
+      `);
+      beta
+        .prepare('INSERT INTO listeners VALUES (?, ?, ?)')
+        .run(listener.id, listener.slug, rawConfig);
+      beta
+        .prepare('INSERT INTO verification_history VALUES (1, ?)')
+        .run('discard');
+      beta.close();
+
+      const repository = new GatewayRepository(path);
+      expect(repository.listListeners()).toEqual([listener]);
+      repository.close();
+
+      const adopted = new DatabaseSync(path, { readOnly: true });
+      expect(
+        adopted.prepare('SELECT config_json FROM listeners').get()?.config_json,
+      ).toBe(rawConfig);
+      expect(
+        adopted
+          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(['listeners']);
+      adopted.close();
+
+      const backup = new DatabaseSync(backupPath, { readOnly: true });
+      expect(
+        backup.prepare('SELECT config_json FROM listeners').get()?.config_json,
+      ).toBe(rawConfig);
+      expect(
+        backup.prepare('SELECT payload FROM verification_history').get()
+          ?.payload,
+      ).toBe('discard');
+      backup.close();
+      expect(schemaVersion(path)).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
-    repository.recordVerification({
-      ...record,
-      success: false,
-      outcome: 'failed',
-    });
-    repository.recordVerification({
-      ...record,
-      success: false,
-      outcome: 'rejected',
-    });
-    repository.recordVerification({ ...record, listenerId: 'other' });
-    expect(repository.getHistoryCounts('test', 1000)).toEqual({
-      successfulVerifications: 998,
-      failedVerifications: 1,
-    });
-    expect(repository.getHistoryCounts('missing', 1000)).toEqual({
-      successfulVerifications: 0,
-      failedVerifications: 0,
-    });
-    repository.close();
   });
 
-  it('retains compact diagnostics independently when verification history is pruned', async () => {
-    const repository = new GatewayRepository(':memory:');
-    const record = {
-      listenerId: 'test',
-      timestamp: new Date().toISOString(),
-      success: false,
-      agreeingProviders: 0,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    };
-    const diagnostics = {
-      incomingRequest: '{"method":"sensitive-method"}',
-      outgoingResponse: '{"result":"sensitive-response"}',
-      endpoints: [
-        {
-          endpointId: 'node',
-          state: 'completed' as const,
-          group: 1,
-          original: '{"result":"complete-response"}',
-          normalized: '{"result":"complete-response"}',
-        },
-      ],
-    };
-    for (let i = 0; i < 101; i++) {
-      repository.recordVerification(record, diagnostics);
+  it('rolls back and safely retries beta adoption', () => {
+    const { directory, path } = temporaryDatabasePath();
+    try {
+      const beta = new DatabaseSync(path);
+      beta.exec(`
+        CREATE TABLE listeners (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          config_json TEXT NOT NULL
+        );
+        CREATE TABLE provider_health (endpoint_id TEXT PRIMARY KEY);
+        CREATE VIEW verification_history AS SELECT 1 AS id;
+      `);
+      beta
+        .prepare('INSERT INTO listeners VALUES (?, ?, ?)')
+        .run(listener.id, listener.slug, JSON.stringify(listener));
+      beta.close();
+
+      expect(() => new GatewayRepository(path)).toThrow();
+      const unchanged = new DatabaseSync(path, { readOnly: true });
+      expect(
+        unchanged
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'provider_health'",
+          )
+          .get(),
+      ).toBeDefined();
+      expect(unchanged.prepare('PRAGMA user_version').get()?.user_version).toBe(
+        0,
+      );
+      unchanged.close();
+
+      const repair = new DatabaseSync(path);
+      repair.exec('DROP VIEW verification_history');
+      repair.close();
+      const adopted = new GatewayRepository(path);
+      expect(adopted.listListeners()).toEqual([listener]);
+      adopted.close();
+      expect(schemaVersion(path)).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
-    expect(repository.getDiagnostics('test', 1)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-      payloadsOmitted: true,
-      truncated: false,
-      endpoints: [{ endpointId: 'node', group: 1 }],
-    });
-    expect(JSON.stringify(repository.getDiagnostics('test', 1))).not.toContain(
-      'complete-response',
-    );
-    expect(repository.getDiagnosticsStatus('test', 1)).toBe('available');
-    expect(repository.getDiagnostics('test', 2)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-    });
-    expect(repository.getDiagnostics('other', 2)).toBeUndefined();
-    repository.recordVerification(
-      {
-        ...record,
-        timestamp: new Date(Date.now() - 2 * 86400000).toISOString(),
-      },
-      diagnostics,
-    );
-    await repository.pruneHistory(1);
-    expect(repository.getDiagnostics('test', 102)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-    });
-    expect(repository.getHistory('test', 1000)).toHaveLength(101);
-    repository.close();
   });
 
-  it('prunes history in cancellable bounded batches', async () => {
-    const repository = new GatewayRepository(':memory:');
-    const oldRecord = {
-      listenerId: 'test',
-      timestamp: '2000-01-01T00:00:00.000Z',
-      success: true,
-      agreeingProviders: 1,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    };
-
-    for (let index = 0; index < 1001; index++) {
-      repository.recordVerification(oldRecord);
-    }
-
-    let checks = 0;
-    const deleted = await repository.pruneHistory(1, () => ++checks === 1);
-
-    expect(deleted).toBe(1000);
-    expect(checks).toBe(2);
-    expect(repository.getHistory('test', 10)).toHaveLength(1);
-    repository.close();
-  });
-  it('defers diagnostic expiry and count pruning to bounded periodic cleanup', () => {
-    const repository = new GatewayRepository(':memory:');
-    const record = {
-      listenerId: 'test',
-      timestamp: new Date().toISOString(),
-      success: false,
-      agreeingProviders: 1,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    };
-    repository.recordVerification(
-      {
-        ...record,
-        timestamp: new Date(Date.now() - 2 * 86400000).toISOString(),
-      },
-      { endpoints: [] },
-    );
-    for (let index = 0; index < 10; index++) {
-      repository.recordVerification(record, { endpoints: [] });
-    }
-
-    expect(repository.getDiagnostics('test', 1)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-    });
-    expect(repository.getDiagnosticsStatus('test', 1)).toBe('available');
-    expect(repository.getDiagnostics('test', 2)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-    });
-
-    repository.pruneDiagnostics(1, 10);
-    expect(
-      [1, 2, 3, 10, 11].map((id) =>
-        repository.getDiagnosticsStatus('test', id),
-      ),
-    ).toEqual(['expired', 'available', 'available', 'available', 'available']);
-    expect(repository.getHistory('test', 20)).toHaveLength(11);
-    repository.recordVerification(record);
-    expect(repository.getDiagnosticsStatus('test', 12)).toBe('disabled');
-    repository.close();
-  });
-
-  it('uses the 5000-record default without pruning during failure inserts', () => {
-    const repository = new GatewayRepository(':memory:');
-    const record = {
-      listenerId: 'default-retention',
-      timestamp: new Date().toISOString(),
-      success: false,
-      agreeingProviders: 0,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    };
-
-    for (let index = 0; index < 5001; index++) {
-      repository.recordVerification(record, { endpoints: [] });
-    }
-
-    expect(repository.getDiagnostics('default-retention', 1)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-    });
-    expect(repository.getDiagnostics('default-retention', 5001)).toMatchObject({
-      format: 'quorumgate-compact-v1',
-    });
-
-    repository.pruneDiagnostics(7, 5000);
-    expect(repository.getDiagnosticsStatus('default-retention', 1)).toBe(
-      'expired',
-    );
-    expect(repository.getDiagnosticsStatus('default-retention', 5001)).toBe(
-      'available',
-    );
-    repository.close();
-  });
-
-  it('repairs historical disagreement counts without inventing diagnostic status', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'quorumgate-disagreements-'));
-    const path = join(directory, 'gateway.sqlite');
+  it('uses independent schema versions and resets only incompatible monitoring data', () => {
+    const { directory, path } = temporaryDatabasePath();
+    const logger = { warn: jest.fn() };
     try {
       const repository = new GatewayRepository(path);
-      repository.recordVerification({
-        listenerId: 'legacy',
-        timestamp: new Date().toISOString(),
-        success: false,
-        agreeingProviders: 2,
-        totalProviders: 3,
-        durationMs: 1,
-        timedOutProviders: 0,
-        disagreements: 0,
-        details: {
-          groups: [
-            { endpointIds: ['a', 'b'], count: 2 },
-            { endpointIds: ['c'], count: 1 },
-          ],
-          outcomes: [],
-        },
-      });
-      repository.close();
-      const database = new DatabaseSync(path);
-      database.exec(`DROP INDEX verification_history_diagnostics_id;
-        DROP INDEX verification_history_listener_id;
-        DELETE FROM schema_migrations WHERE version >= 5;
-        ALTER TABLE verification_history DROP COLUMN outcome;
-        ALTER TABLE verification_history DROP COLUMN batch_id;
-        ALTER TABLE verification_history DROP COLUMN method;
-        ALTER TABLE verification_history DROP COLUMN error_code;
-        ALTER TABLE verification_history DROP COLUMN aggregates_recorded;
-        UPDATE verification_history SET diagnostics_status = 'missing';`);
-      database.close();
-      const migrated = new GatewayRepository(path);
-      expect(migrated.getHistory('legacy', 1)[0].disagreements).toBe(1);
-      expect(migrated.getDiagnosticsStatus('legacy', 1)).toBe('missing');
-      migrated.close();
-    } finally {
-      rmSync(directory, { recursive: true });
-    }
-  });
-  it('migrates version 1 listeners and preserves credentials, states and historical records', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'quorumgate-migration-'));
-    const path = join(directory, 'gateway.sqlite');
-    const legacy = {
-      id: 'legacy',
-      slug: 'legacy',
-      name: 'Legacy',
-      blockchain: 'bsc',
-      enabled: true,
-      quorum: 1,
-      timeoutMs: 2000,
-      endpoints: [
-        {
-          id: 'a',
-          name: 'A',
-          url: 'https://a.example',
-          enabled: true,
-          role: 'primary',
-          authentication: { type: 'bearer', token: 'secret' },
-        },
-        {
-          id: 'b',
-          name: 'B',
-          url: 'https://b.example',
-          enabled: true,
-          role: 'validator',
-        },
-        {
-          id: 'c',
-          name: 'C',
-          url: 'https://c.example',
-          enabled: false,
-          role: 'validator',
-        },
-      ],
-    };
-    try {
-      const old = new DatabaseSync(path);
-      old.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
-        INSERT INTO schema_migrations VALUES (1);
-        CREATE TABLE listeners (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, config_json TEXT NOT NULL);
-        CREATE TABLE provider_health (endpoint_id TEXT PRIMARY KEY, listener_id TEXT NOT NULL, last_success_at TEXT, last_error TEXT, last_latency_ms REAL);
-        CREATE TABLE verification_history (id INTEGER PRIMARY KEY AUTOINCREMENT, listener_id TEXT NOT NULL, timestamp TEXT NOT NULL, success INTEGER NOT NULL, agreeing_providers INTEGER NOT NULL, total_providers INTEGER NOT NULL, duration_ms REAL NOT NULL, timed_out_providers INTEGER NOT NULL, disagreements INTEGER NOT NULL);
-        INSERT INTO verification_history(listener_id,timestamp,success,agreeing_providers,total_providers,duration_ms,timed_out_providers,disagreements) VALUES ('legacy','2026-01-01',1,1,2,10,0,1);`);
-      old
-        .prepare('INSERT INTO listeners VALUES (?, ?, ?)')
-        .run(legacy.id, legacy.slug, JSON.stringify(legacy));
-      old.close();
-      const migrated = new GatewayRepository(path);
-      expect(migrated.listListeners()).toEqual([
-        {
-          ...legacy,
-          endpoints: legacy.endpoints.map((endpoint) =>
-            Object.fromEntries(
-              Object.entries(endpoint).filter(([key]) => key !== 'role'),
-            ),
-          ),
-        },
-      ]);
-      expect(migrated.getHistory('legacy', 10)[0]).toMatchObject({
-        success: true,
-        details: null,
-        disagreements: 1,
-      });
-      migrated.close();
-      const reopened = new GatewayRepository(path);
+      repository.saveListeners([listener]);
+      const monitoringPath = monitoringDatabasePath(path);
+      const monitoring = openMonitoringDatabase(monitoringPath);
+      monitoring
+        .prepare(
+          `INSERT INTO monitoring_event_snapshots(id, listener_id, timestamp, event_json)
+           VALUES (1, 'preserved', '2026-01-01T00:00:00.000Z', '{}')`,
+        )
+        .run();
+      monitoring.close();
+      expect(schemaVersion(path)).toBe(1);
+      expect(schemaVersion(monitoringPath)).toBe(1);
+
+      const incompatible = new DatabaseSync(monitoringPath);
+      incompatible.exec('PRAGMA user_version = 2');
+      incompatible.close();
+      const reset = openMonitoringDatabase(monitoringPath, logger);
       expect(
-        reopened.listListeners()[0].endpoints[0].authentication?.token,
-      ).toBe('secret');
-      reopened.close();
+        reset
+          .prepare('SELECT count(*) AS count FROM monitoring_event_snapshots')
+          .get()?.count,
+      ).toBe(0);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          databasePath: monitoringPath,
+          schemaVersion: 2,
+        }),
+        expect.stringContaining('historical monitoring data will be discarded'),
+      );
+      reset.close();
+
+      const reopenedMonitoring = openMonitoringDatabase(monitoringPath);
+      reopenedMonitoring.close();
+      const reopenedRepository = new GatewayRepository(path);
+      expect(reopenedRepository.listListeners()).toEqual([listener]);
+      reopenedRepository.close();
+      expect(schemaVersion(path)).toBe(1);
+      expect(schemaVersion(monitoringPath)).toBe(1);
     } finally {
-      rmSync(directory, { recursive: true });
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it('persists listener configurations and monitoring records across restarts', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'quorumgate-db-'));
-    const path = join(directory, 'gateway.sqlite');
-    const listener: RpcListener = {
-      id: 'bsc',
-      slug: 'bsc',
-      name: 'BSC',
-      blockchain: 'bsc',
-      enabled: false,
-      quorum: 1,
-      timeoutMs: 10000,
-      endpoints: [],
-    };
+  it('rolls back a failed forward-only configuration migration', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA user_version = 1; CREATE TABLE listeners (id TEXT)');
     try {
-      const first = new GatewayRepository(path);
-      first.saveListeners([listener]);
-      first.recordVerification({
-        listenerId: 'bsc',
-        timestamp: new Date().toISOString(),
-        success: true,
-        agreeingProviders: 1,
-        totalProviders: 1,
-        durationMs: 5,
-        timedOutProviders: 0,
-        disagreements: 0,
-        details: {
-          groups: [{ endpointIds: ['a'], count: 1 }],
-          outcomes: [
-            {
-              endpointId: 'a',
-              endpointName: 'Original name',
-              status: 'matching',
-            },
-          ],
-          agreedResponse: '{"result":"0x1"}',
-        },
-      });
-      first.close();
-
-      const reopened = new GatewayRepository(path);
-      expect(reopened.listListeners()).toEqual([listener]);
-      expect(reopened.getHistory('bsc', 10)).toMatchObject([
-        {
-          listenerId: 'bsc',
-          success: true,
-          durationMs: 5,
-          details: {
-            outcomes: [
-              {
-                endpointId: 'a',
-                endpointName: 'Original name',
-                status: 'matching',
-              },
-            ],
+      expect(() =>
+        applyForwardMigrations(db, 1, [
+          () => db.exec('CREATE TABLE listeners (id TEXT)'),
+          () => {
+            db.exec('CREATE TABLE partial_upgrade (id INTEGER)');
+            throw new Error('injected migration failure');
           },
-        },
-      ]);
+        ]),
+      ).toThrow('injected migration failure');
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
       expect(
-        reopened.getHistory('bsc', 10)[0].details?.agreedResponse,
+        db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'partial_upgrade'",
+          )
+          .get(),
       ).toBeUndefined();
-      reopened.close();
     } finally {
-      rmSync(directory, { recursive: true });
+      db.close();
     }
   });
 
-  it('does not persist the agreed response in verification details', () => {
-    const repository = new GatewayRepository(':memory:');
-    const response = '{"result":"large-successful-response"}';
-    repository.recordVerification(
-      {
-        listenerId: 'test',
-        timestamp: new Date().toISOString(),
-        success: true,
-        agreeingProviders: 1,
-        totalProviders: 1,
-        durationMs: 1,
-        timedOutProviders: 0,
-        disagreements: 0,
-        details: { groups: [], outcomes: [], agreedResponse: response },
-      },
-      {
-        endpoints: [
-          {
-            endpointId: 'node',
-            state: 'completed',
-            group: 1,
-            original: response,
-            normalized: response,
-          },
-        ],
-      },
-    );
+  it('refuses newer schema versions and invalid existing configuration', () => {
+    const { directory, path } = temporaryDatabasePath();
+    try {
+      const future = new DatabaseSync(path);
+      future.exec('PRAGMA user_version = 2');
+      future.close();
+      expect(() => new GatewayRepository(path)).toThrow(
+        'newer than supported version 1',
+      );
+      expect(schemaVersion(path)).toBe(2);
+      rmSync(path);
 
-    expect(
-      repository.getHistory('test', 1)[0].details?.agreedResponse,
-    ).toBeUndefined();
-    expect(repository.getDiagnostics('test', 1)).toBeNull();
-    repository.close();
+      const invalid = new DatabaseSync(path);
+      invalid.exec(`
+        CREATE TABLE listeners (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          config_json TEXT NOT NULL
+        );
+        INSERT INTO listeners VALUES ('broken', 'broken', 'not-json');
+      `);
+      invalid.close();
+      expect(() => new GatewayRepository(path)).toThrow(
+        'Invalid listener configuration',
+      );
+      const unchanged = new DatabaseSync(path, { readOnly: true });
+      expect(
+        unchanged.prepare('SELECT count(*) AS count FROM listeners').get()
+          ?.count,
+      ).toBe(1);
+      expect(unchanged.prepare('PRAGMA user_version').get()?.user_version).toBe(
+        0,
+      );
+      unchanged.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

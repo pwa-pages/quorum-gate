@@ -3,6 +3,7 @@ import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
+import type { DatabaseSync } from 'node:sqlite';
 
 import { BscRpcHandler } from '@quorum-gate/blockchain-bsc';
 import { BlockchainHandlerRegistry } from '@quorum-gate/blockchain';
@@ -23,12 +24,17 @@ import {
 } from './monitoring-store';
 import { MonitoringPersistence } from './monitoring-persistence';
 import { MonitoringQueries } from './monitoring-queries';
+import {
+  monitoringDatabasePath,
+  openMonitoringDatabase,
+} from './monitoring-database';
 
 export interface CreateAppOptions {
   dashboardPath?: string;
   config?: Partial<GatewayConfig>;
   repository?: GatewayRepository;
   monitoringStore?: MonitoringStoreApi;
+  monitoringDatabase?: DatabaseSync;
 }
 
 export function createApp(options: CreateAppOptions = {}): FastifyInstance {
@@ -43,7 +49,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   const repositoryStartedAt = performance.now();
   const repository =
     options.repository ??
-    new GatewayRepository(config.databasePath, { monitoringEnabled: false });
+    new GatewayRepository(config.databasePath);
   const repositoryInitializationDurationMs =
     performance.now() - repositoryStartedAt;
   const blockchainHandlers = new BlockchainHandlerRegistry();
@@ -88,20 +94,49 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   );
   const monitoringStore =
     options.monitoringStore ?? new InMemoryMonitoringStore();
-  const monitoringPersistence =
-    !options.monitoringStore &&
-    monitoringStore instanceof InMemoryMonitoringStore
-      ? new MonitoringPersistence(
-          repository.monitoringDatabase(),
-          monitoringStore,
-          config,
-          app.log,
-        )
-      : undefined;
+  let monitoringDatabase = options.monitoringDatabase;
+  if (!options.monitoringStore && !monitoringDatabase) {
+    try {
+      monitoringDatabase = openMonitoringDatabase(
+        monitoringDatabasePath(repository.databasePath),
+        app.log,
+      );
+    } catch (error) {
+      if (!options.repository) {
+        repository.close();
+      }
+      throw error;
+    }
+  }
+  let monitoringPersistence: MonitoringPersistence | undefined;
+  try {
+    if (
+      !options.monitoringStore &&
+      monitoringStore instanceof InMemoryMonitoringStore &&
+      monitoringDatabase
+    ) {
+      monitoringPersistence = new MonitoringPersistence(
+        monitoringDatabase,
+        monitoringStore,
+        config,
+        app.log,
+      );
+    }
+  } catch (error) {
+    if (!options.monitoringDatabase) {
+      monitoringDatabase?.close();
+    }
+    if (!options.repository) {
+      repository.close();
+    }
+    throw error;
+  }
   const monitoringQueries =
-    monitoringPersistence && monitoringStore instanceof InMemoryMonitoringStore
+    monitoringPersistence &&
+    monitoringDatabase &&
+    monitoringStore instanceof InMemoryMonitoringStore
       ? new MonitoringQueries(
-          repository.monitoringDatabase(),
+          monitoringDatabase,
           monitoringStore,
           monitoringPersistence,
           config,
@@ -246,6 +281,9 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   app.addHook('onClose', async () => {
     eventLoopDelay.disable();
     monitoringPersistence?.close();
+    if (!options.monitoringDatabase) {
+      monitoringDatabase?.close();
+    }
     if (!options.repository) {
       repository.close();
     }

@@ -67,17 +67,6 @@ describe('QuorumGate gateway', () => {
       }),
     }));
     await saveListener(activeListener('preserved', [endpoint('a', url)]));
-    repository.recordVerification({
-      listenerId: 'preserved',
-      timestamp: '2000-01-01T00:00:00.000Z',
-      success: true,
-      agreeingProviders: 1,
-      totalProviders: 1,
-      durationMs: 1,
-      timedOutProviders: 0,
-      disagreements: 0,
-      details: null,
-    });
     const monitoringStore = new InMemoryMonitoringStore();
 
     await app.close();
@@ -166,7 +155,6 @@ describe('QuorumGate gateway', () => {
         })
       ).json().history,
     ).toEqual([]);
-    expect(repository.getHistory('preserved', 10)).toHaveLength(0);
     expect(repository.listListeners()).toHaveLength(1);
   });
 
@@ -1284,7 +1272,6 @@ describe('QuorumGate gateway', () => {
     expect(responses.slice(1).map((response) => response.error?.code)).toEqual([
       -32601, -32602, -32600,
     ]);
-    expect(repository.getHistory('batch', 20)).toEqual([]);
     const monitoring = await app.inject({
       url: '/api/listeners/batch/monitoring',
       headers: managementHeaders,
@@ -1324,7 +1311,6 @@ describe('QuorumGate gateway', () => {
     expect(
       (await post('[{"jsonrpc":"2.0","method":"eth_chainId"}]')).statusCode,
     ).toBe(204);
-    expect(repository.getHistory('invalid-batch', 20)).toEqual([]);
   });
 
   it('does not record successful requests or body-limit rejections', async () => {
@@ -1350,7 +1336,6 @@ describe('QuorumGate gateway', () => {
         params: [{ authorization: 'sensitive' }],
       },
     });
-    expect(repository.getHistory('protected-history', 1)).toEqual([]);
 
     await app.close();
     app = createApp({
@@ -1376,7 +1361,6 @@ describe('QuorumGate gateway', () => {
       }),
     });
     expect(rejected.statusCode).toBe(413);
-    expect(repository.getHistory('protected-history', 1)).toEqual([]);
   });
   it('limits batch size and shares upstream concurrency across entries', async () => {
     await app.close();
@@ -1460,7 +1444,6 @@ describe('QuorumGate gateway', () => {
     });
     expect(response.json()[0].result).toBe('0x38');
     expect(response.json()[1]).toMatchObject({ id: 2, result: '0x1' });
-    expect(repository.getHistory('batch-quorum', 10)).toEqual([]);
   });
 
   it('reaches quorum on BSC blocks despite provider `size` discrepancies, for both tx-hash and full-tx modes', async () => {
@@ -1506,7 +1489,6 @@ describe('QuorumGate gateway', () => {
         payload: JSON.stringify({ jsonrpc: '2.0', method, params, id: 11 }),
       });
       expect(result.json().result.hash).toBe('0xblockhash');
-      expect(repository.getHistory('block-size', 1)).toEqual([]);
     }
   });
 
@@ -1573,7 +1555,6 @@ describe('QuorumGate gateway', () => {
     });
     expect(Date.now() - started).toBeGreaterThanOrEqual(100);
     expect(result.body).toBe(bodies[2]);
-    expect(repository.getHistory('height', 1)).toEqual([]);
   });
 
   it('uses completed height votes at the deadline and excludes errors and malformed results', async () => {
@@ -1604,7 +1585,6 @@ describe('QuorumGate gateway', () => {
       payload: '{"jsonrpc":"2.0","method":"eth_blockNumber","id":11}',
     });
     expect(result.body).toBe(replies[2]);
-    expect(repository.getHistory('height-deadline', 1)).toEqual([]);
   });
 
   it('does not reduce height quorum for failed, invalid, or JSON-RPC error responses', async () => {
@@ -1634,7 +1614,6 @@ describe('QuorumGate gateway', () => {
       payload: '{"jsonrpc":"2.0","method":"eth_blockNumber","id":11}',
     });
     expect(result.json().error.code).toBe(-32001);
-    expect(repository.getHistory('height-invalid', 1)).toEqual([]);
   });
 
   it('enforces one deadline for queued batch entries', async () => {
@@ -1709,7 +1688,6 @@ describe('QuorumGate gateway', () => {
     const response = await rpc('primary-down');
     expect(response.json().error.code).toBe(-32001);
     expect(response.json().error.data.agreeing).toBe(0);
-    expect(repository.getHistory('primary-down', 1)).toEqual([]);
   });
 
   it('counts equal endpoints into multiple groups and selects stable original bytes regardless of arrival order', async () => {
@@ -1747,7 +1725,6 @@ describe('QuorumGate gateway', () => {
     });
     await saveListener({ ...activeListener('majority', endpoints), quorum: 4 });
     expect((await rpc('majority')).json().error.data.groups).toEqual([2, 2]);
-    expect(repository.getHistory('majority', 1)).toEqual([]);
     const four = await startUpstream(() => ({ body: bodies[1] }));
     await saveListener({
       ...activeListener('majority', [
@@ -1789,7 +1766,6 @@ describe('QuorumGate gateway', () => {
     const start = Date.now();
     expect((await rpc('ordered')).body).toBe(firstBody);
     expect(Date.now() - start).toBeGreaterThanOrEqual(60);
-    expect(repository.getHistory('ordered', 1)).toEqual([]);
   });
 
   it('rejects duplicate keys in requests and upstream responses', async () => {
@@ -1861,7 +1837,6 @@ describe('QuorumGate gateway', () => {
       required: 3,
       agreeing: 2,
     });
-    expect(repository.getHistory('failures', 1)).toEqual([]);
   });
 
   it('rejects invalid migrated active configurations at runtime while allowing correction', async () => {
@@ -2025,7 +2000,6 @@ describe('QuorumGate gateway', () => {
       expect(started).toContain(2);
       expect(started).not.toContain(4);
       expect(seen.every((body) => body === requestBody)).toBe(true);
-      expect(repository.getHistory('bounded', 1)).toEqual([]);
       expect(
         (
           await limited.inject({
@@ -2089,7 +2063,6 @@ describe('QuorumGate gateway', () => {
       expect(result.json().error.code).toBe(-32001);
       expect(result.json().error.data.required).toBe(3);
       expect(Date.now() - start).toBeLessThan(350);
-      expect(repository.getHistory('deadline', 1)).toEqual([]);
       const failureStart = Date.now();
       expect(
         (
@@ -2187,7 +2160,6 @@ describe('QuorumGate gateway', () => {
     });
     const response = await rpc('timeouts');
     expect(response.json().error.code).toBe(-32001);
-    expect(repository.getHistory('timeouts', 10)).toEqual([]);
   });
 
   it('rejects unsupported methods without contacting any upstream', async () => {

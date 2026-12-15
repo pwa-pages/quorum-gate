@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import type { Granularity } from './persistent-performance-types';
+import type { Granularity } from './performance-rollup-types';
 
 export function evictOldestPerformance(
   db: DatabaseSync,

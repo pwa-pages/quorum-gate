@@ -7,7 +7,7 @@ import type {
   MetricMap,
   ProviderRow,
   RollupRow,
-} from './persistent-performance-types';
+} from './performance-rollup-types';
 import { addMetric, addRequestMetrics } from './performance-rollup-storage';
 
 export function livePerformanceRows(

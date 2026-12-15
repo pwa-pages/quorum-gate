@@ -4,9 +4,16 @@ import type {
 } from '@quorum-gate/shared-types';
 
 export type Granularity = 'hourly' | 'daily';
-export type MetricStats = { count: number; sum: number; min: number; max: number };
+export type MetricStats = {
+  count: number;
+  sum: number;
+  min: number;
+  max: number;
+};
 export type MetricMap = Record<string, MetricStats>;
-export type SampleInput = Omit<RequestPerformanceSample, 'id' | 'timestamp'> & { timestamp?: string };
+export type SampleInput = Omit<RequestPerformanceSample, 'id' | 'timestamp'> & {
+  timestamp?: string;
+};
 export type RollupSampleInput = Pick<
   SampleInput,
   | 'listenerId'
@@ -41,7 +48,7 @@ export type ProviderRow = RollupRow & {
   cancellations: number;
 };
 
-export interface PersistentPerformanceResult extends PerformanceAggregate {
+export interface PerformanceRollupResult extends PerformanceAggregate {
   aggregation: {
     granularity: Granularity;
     bucketMs: number;

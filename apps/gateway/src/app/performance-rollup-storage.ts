@@ -4,7 +4,7 @@ import type {
   Granularity,
   MetricMap,
   RollupSampleInput,
-} from './persistent-performance-types';
+} from './performance-rollup-types';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -15,16 +15,7 @@ export interface PerformanceRetentionDays {
   dailyDays?: number;
 }
 
-export { ensurePerformanceSchema } from './performance-rollup-schema';
-
-export function recordPerformanceSample(
-  db: DatabaseSync,
-  input: RollupSampleInput,
-): void {
-  recordPerformanceSamples(db, [input]);
-}
-
-export function validatePerformanceSample(input: RollupSampleInput): void {
+function validatePerformanceSample(input: RollupSampleInput): void {
   const timestamp = input.timestamp ?? new Date().toISOString();
   if (!Number.isFinite(Date.parse(timestamp))) {
     throw new TypeError(

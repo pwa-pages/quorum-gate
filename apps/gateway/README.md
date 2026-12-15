@@ -47,6 +47,24 @@ The gateway listens on `http://localhost:8080` by default. It reads
 a different file, run `quorum-gate --config ./quorumgate.json`. Relative
 database paths are resolved relative to the selected configuration file.
 
+The configured `databasePath` stores permanent listener and provider
+configuration. The gateway derives a separate monitoring database beside it
+by appending `.monitoring.sqlite` (for example,
+`./data/quorumgate.sqlite.monitoring.sqlite`). Configuration and monitoring
+schemas use independent SQLite `user_version` values, both starting at version
+1.
+
+On the first upgrade from a beta database, the gateway validates every saved
+listener configuration and creates a SQLite backup at
+`<databasePath>.pre-schema-v1.bak` before adoption. It preserves listener and
+provider configuration exactly, removes obsolete migration metadata, and
+intentionally discards historical monitoring data rather than converting it.
+If validation or adoption fails, startup stops; adoption is transactional and
+can be retried. Future configuration schema changes use forward-only
+transactional migrations; startup refuses a configuration database newer than
+the running gateway. Monitoring history is disposable and its database is
+reset, with an explicit warning, if its schema is incompatible.
+
 For example, `quorumgate.json` can contain:
 
 ```json

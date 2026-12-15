@@ -286,11 +286,8 @@ describe('historical monitoring', () => {
     }
   });
 
-  it('limits history and diagnostic retention while preserving listener configuration', () => {
+  it('limits history and diagnostic retention', () => {
     const db = new DatabaseSync(':memory:');
-    db.exec(
-      "CREATE TABLE listeners(id TEXT PRIMARY KEY); INSERT INTO listeners VALUES ('saved')",
-    );
     const store = new InMemoryMonitoringStore();
     const config = {
       ...DEFAULT_CONFIG,
@@ -318,9 +315,6 @@ describe('historical monitoring', () => {
             'SELECT COUNT(*) AS count FROM monitoring_failure_diagnostics',
           )
           .get()?.count,
-      ).toBe(1);
-      expect(
-        db.prepare('SELECT count(*) AS count FROM listeners').get()?.count,
       ).toBe(1);
       expect(monitoringStorageBytes(db)).toBeGreaterThan(0);
     } finally {
@@ -372,53 +366,8 @@ describe('historical monitoring', () => {
     }
   });
 
-  it('migrates embedded diagnostics before deleting expired legacy snapshots', () => {
-    jest.useFakeTimers();
-    jest.setSystemTime(new Date('2026-12-01T12:00:00Z'));
-    const db = new DatabaseSync(':memory:');
-    const store = new InMemoryMonitoringStore();
-    const config = {
-      ...DEFAULT_CONFIG,
-      monitoringRetention: 1,
-      diagnosticRetentionDays: 3,
-    };
-    const persistence = new MonitoringPersistence(db, store, config, logger);
-    try {
-      store.record({
-        ...event,
-        outcome: 'failed',
-        diagnostics: { endpoints: [] },
-      });
-      expect(persistence.flush()).toBe(true);
-      db.exec(`DELETE FROM monitoring_failure_diagnostics;
-        UPDATE monitoring_event_snapshots SET event_json =
-          json_set(event_json, '$.diagnostics', json('{"endpoints":[]}'))`);
-      jest.setSystemTime(new Date('2026-12-03T12:00:00Z'));
-      expect(persistence.flush()).toBe(true);
-      expect(
-        db
-          .prepare('SELECT COUNT(*) AS count FROM monitoring_event_snapshots')
-          .get()?.count,
-      ).toBe(0);
-      expect(
-        db
-          .prepare(
-            'SELECT COUNT(*) AS count FROM monitoring_failure_diagnostics',
-          )
-          .get()?.count,
-      ).toBe(1);
-    } finally {
-      persistence.close();
-      db.close();
-      jest.useRealTimers();
-    }
-  });
-
   it('reduces monitoring storage toward the configured budget in bounded maintenance batches', () => {
     const db = new DatabaseSync(':memory:');
-    db.exec(
-      "CREATE TABLE listeners(id TEXT PRIMARY KEY); INSERT INTO listeners VALUES ('saved')",
-    );
     const store = new InMemoryMonitoringStore();
     const config = { ...DEFAULT_CONFIG, monitoringStorageBudgetBytes: 200_000 };
     const persistence = new MonitoringPersistence(db, store, config, logger);
@@ -438,9 +387,6 @@ describe('historical monitoring', () => {
       expect(monitoringStorageBytes(db)).toBeLessThanOrEqual(
         config.monitoringStorageBudgetBytes,
       );
-      expect(
-        db.prepare('SELECT COUNT(*) AS count FROM listeners').get()?.count,
-      ).toBe(1);
     } finally {
       persistence.close();
       db.close();

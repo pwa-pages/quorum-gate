@@ -9,12 +9,10 @@ import {
 } from './monitoring-store';
 import type { ProviderHealth } from './monitoring-store-types';
 import type { RequestPerformanceSample } from '@quorum-gate/shared-types';
-import {
-  ensurePerformanceSchema,
-  recordPerformanceSamples,
-} from './performance-rollup-storage';
+import { recordPerformanceSamples } from './performance-rollup-storage';
 import { maintainMonitoring } from './monitoring-retention';
 import { compactFailureDiagnostics } from './failure-diagnostic-compaction';
+import { initializeMonitoringSchema } from './monitoring-database';
 
 const FLUSH_INTERVAL_MS = 30_000;
 export const PENDING_RECORD_LIMIT = 10_000;
@@ -45,44 +43,7 @@ export class MonitoringPersistence {
     private readonly config: GatewayConfig,
     private readonly log: Logger,
   ) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS monitoring_event_snapshots (
-        id INTEGER PRIMARY KEY,
-        listener_id TEXT NOT NULL,
-        timestamp TEXT NOT NULL,
-        event_json TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS monitoring_health_snapshots (
-        listener_id TEXT NOT NULL,
-        endpoint_id TEXT NOT NULL,
-        timestamp TEXT NOT NULL,
-        health_json TEXT NOT NULL,
-        PRIMARY KEY (listener_id, endpoint_id)
-      );
-      CREATE TABLE IF NOT EXISTS monitoring_failure_diagnostics (
-        id INTEGER PRIMARY KEY,
-        listener_id TEXT NOT NULL,
-        timestamp TEXT NOT NULL,
-        diagnostics_json TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS monitoring_failure_diagnostics_listener_id
-        ON monitoring_failure_diagnostics(listener_id, id DESC);
-      CREATE INDEX IF NOT EXISTS monitoring_failure_diagnostics_timestamp
-        ON monitoring_failure_diagnostics(timestamp);
-      CREATE INDEX IF NOT EXISTS monitoring_event_snapshots_timestamp
-        ON monitoring_event_snapshots(timestamp);
-      CREATE INDEX IF NOT EXISTS monitoring_event_snapshots_listener_id
-        ON monitoring_event_snapshots(listener_id, id DESC);
-      CREATE INDEX IF NOT EXISTS monitoring_event_snapshots_listener_time
-        ON monitoring_event_snapshots(listener_id, timestamp, id);
-      CREATE INDEX IF NOT EXISTS monitoring_event_snapshots_diagnostics_id
-        ON monitoring_event_snapshots(id DESC)
-        WHERE json_type(event_json, '$.diagnostics') IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS monitoring_event_snapshots_diagnostics_time
-        ON monitoring_event_snapshots(timestamp)
-        WHERE json_type(event_json, '$.diagnostics') IS NOT NULL;
-    `);
-    ensurePerformanceSchema(db);
+    initializeMonitoringSchema(db);
     this.restore();
     store.setPersistenceSink((entry) => this.enqueue(entry));
     this.timer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
@@ -297,9 +258,6 @@ export class MonitoringPersistence {
         'monitoring_event_snapshots',
         'monitoring_failure_diagnostics',
         'monitoring_health_snapshots',
-        'verification_history',
-        'provider_health',
-        'failure_diagnostics',
         'performance_hourly',
         'performance_provider_hourly',
         'performance_daily',

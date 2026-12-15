@@ -60,6 +60,24 @@ responses at 4 MiB, and cap concurrent upstream requests at 32.
 Relative database paths are resolved relative to the selected configuration
 file. Invalid/unknown settings fail startup. `--config` may be supplied once.
 
+The configured `databasePath` stores permanent listener and provider
+configuration. The gateway derives a separate monitoring database beside it
+by appending `.monitoring.sqlite` (for example,
+`./data/quorumgate.sqlite.monitoring.sqlite`). Configuration and monitoring
+schemas use independent SQLite `user_version` values, both starting at version
+1.
+
+On the first upgrade from a beta database, the gateway validates saved
+listener configuration and creates a SQLite backup at
+`<databasePath>.pre-schema-v1.bak` before adoption. It preserves listener and
+provider configuration exactly, removes obsolete migration metadata, and
+intentionally discards historical monitoring data rather than converting it.
+If validation or adoption fails, startup stops; adoption is transactional and
+can be retried. Future configuration schema changes use forward-only
+transactional migrations; startup refuses a configuration database newer than
+the running gateway. Monitoring history is disposable and its database is
+reset, with an explicit warning, if its schema is incompatible.
+
 Live RPC monitoring is collected in memory and exposed through the management
 API and dashboard. The store keeps up to 1,000 recent records per listener and
 10,000 globally, 2,048 latest provider health entries, and 200 failure
@@ -72,8 +90,9 @@ Live listener statistics describe the retained in-memory window, not lifetime to
 Detailed quorum timing and configuration revision are not collected, and
 unavailable timing values are not estimated. Failure diagnostics use the
 existing credential and payload redaction and size limits. New monitoring
-records, provider health, and performance rollup changes are written to SQLite
-in a single transaction every 30 seconds and on graceful shutdown. Recent
+records, provider health, and performance rollup changes are written to the
+separate monitoring database in a single transaction every 30 seconds and on
+graceful shutdown. Recent
 persisted records and provider health are restored into memory at startup.
 Historical requests use SQLite and combine persisted aggregates with unflushed
 in-memory events without counting persisted events twice.

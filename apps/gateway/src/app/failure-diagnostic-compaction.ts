@@ -1,13 +1,12 @@
 import { Buffer } from 'node:buffer';
 import type { VerificationDiagnostics } from '@quorum-gate/shared-types';
-import { resolveFailureDiagnosticOptions } from './failure-diagnostic-options';
-import type { FailureDiagnosticOptions } from './failure-diagnostic-options';
 
 const MAX_DIFFERENCES = 32;
 const MAX_VISITED_NODES = 2000;
 const MAX_ENDPOINTS = 128;
 const MAX_FIELD_BYTES = 512;
 const MAX_COMPARISON_INPUT_BYTES = 32 * 1024;
+const DEFAULT_MAX_BYTES = 16 * 1024;
 const TRUNCATION_MARKER = '...[truncated]';
 
 export interface CompactDiagnosticDifference {
@@ -38,9 +37,12 @@ export interface CompactFailureDiagnostics {
 
 export function compactFailureDiagnostics(
   input: VerificationDiagnostics,
-  options: FailureDiagnosticOptions = {},
+  options: { maxBytes?: number } = {},
 ): CompactFailureDiagnostics {
-  const { maxBytes } = resolveFailureDiagnosticOptions(options);
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 256 || maxBytes > DEFAULT_MAX_BYTES) {
+    throw new RangeError('Diagnostic maximum size must be between 256 and 16384 bytes');
+  }
   // Diagnostics must be produced by createDiagnostics so credentials and headers are already redacted.
   const result: CompactFailureDiagnostics = {
     format: 'quorumgate-compact-v1',

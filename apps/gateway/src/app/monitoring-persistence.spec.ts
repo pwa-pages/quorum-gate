@@ -361,9 +361,8 @@ describe('periodic monitoring persistence', () => {
   });
 
   it('flushes pending data on application shutdown', async () => {
-    const repository = new GatewayRepository(':memory:', {
-      monitoringEnabled: false,
-    });
+    const repository = new GatewayRepository(':memory:');
+    const monitoringDb = new DatabaseSync(':memory:');
     repository.saveListeners([
       {
         id: 'listener',
@@ -387,26 +386,25 @@ describe('periodic monitoring persistence', () => {
       logLevel: 'silent' as const,
       managementApi: { bearerToken: 'test-token', allowPrivateUpstreams: true },
     };
-    const app = createApp({ repository, config });
+    const app = createApp({ repository, monitoringDatabase: monitoringDb, config });
     const headers = { authorization: 'Bearer test-token' };
     try {
       await app.ready();
-      const db = repository.monitoringDatabase();
       // Exercise the real monitoring sink through the RPC route.
       await app.inject({
         method: 'POST',
         url: '/rpc/listener',
         payload: { jsonrpc: '2.0', id: 1, method: 'invalid_method' },
       });
-      expect(count(db, 'monitoring_event_snapshots')).toBe(0);
+      expect(count(monitoringDb, 'monitoring_event_snapshots')).toBe(0);
       const livePerformance = await app.inject({
         url: '/api/listeners/listener/performance?granularity=hourly',
         headers,
       });
       expect(livePerformance.json().overview.requestDuration.count).toBe(1);
       await app.close();
-      expect(count(db, 'monitoring_event_snapshots')).toBe(1);
-      const restarted = createApp({ repository, config });
+      expect(count(monitoringDb, 'monitoring_event_snapshots')).toBe(1);
+      const restarted = createApp({ repository, monitoringDatabase: monitoringDb, config });
       try {
         const history = await restarted.inject({
           url: '/api/listeners/listener/monitoring',
@@ -441,8 +439,8 @@ describe('periodic monitoring persistence', () => {
       } finally {
         await restarted.close();
       }
-      expect(count(db, 'monitoring_event_snapshots')).toBe(0);
-      const afterClear = createApp({ repository, config });
+      expect(count(monitoringDb, 'monitoring_event_snapshots')).toBe(0);
+      const afterClear = createApp({ repository, monitoringDatabase: monitoringDb, config });
       try {
         const history = await afterClear.inject({
           url: '/api/listeners/listener/monitoring',
@@ -454,6 +452,7 @@ describe('periodic monitoring persistence', () => {
       }
     } finally {
       await app.close();
+      monitoringDb.close();
       repository.close();
     }
   });

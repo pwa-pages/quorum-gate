@@ -9,10 +9,10 @@ import { livePerformanceRows } from './live-performance-rows';
 import type {
   Granularity,
   MetricMap,
-  PersistentPerformanceResult,
+  PerformanceRollupResult,
   ProviderRow,
   RollupRow,
-} from './persistent-performance-types';
+} from './performance-rollup-types';
 import { BadRequestError } from './errors';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -34,7 +34,7 @@ export function queryPerformance(
     cache?: PerformanceRowsCache;
     includePartialBucket?: boolean;
   } = {},
-): PersistentPerformanceResult {
+): PerformanceRollupResult {
   const bucketMs = granularity === 'hourly' ? HOUR_MS : DAY_MS;
   const now = options.now ?? Date.now();
   const retentionDays = options.retentionDays ?? (granularity === 'hourly' ? 30 : 90);
