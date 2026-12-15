@@ -120,7 +120,19 @@ jobs:
           if-no-files-found: error
 
       - name: Stage gateway
-        run: npm stage publish dist/apps/gateway/*.tgz --tag "$NPM_TAG" --provenance
+        run: |
+          node --version
+          npm --version
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Workflow: $GITHUB_WORKFLOW_REF"
+          echo "NPM tag: $NPM_TAG"
+          npm stage publish dist/apps/gateway/*.tgz --tag "$NPM_TAG" --provenance --loglevel verbose
 
       - name: Stage dashboard
-        run: npm stage publish dist/apps/dashboard/*.tgz --tag "$NPM_TAG" --provenance
+        run: |
+          node --version
+          npm --version
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Workflow: $GITHUB_WORKFLOW_REF"
+          echo "NPM tag: $NPM_TAG"
+          npm stage publish dist/apps/dashboard/*.tgz --tag "$NPM_TAG" --provenance --loglevel verbose
