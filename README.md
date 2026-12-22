@@ -6,6 +6,15 @@ validated responses, and returns an original response from a group only when
 the configured quorum agrees. It is not a full node or a cryptographically
 verified light client.
 
+## Rosen Bridge
+
+QuorumGate was initially developed with Rosen Bridge in mind and is actively
+used by its developer for Rosen Bridge BSC watchers.
+
+For background information, operational experience, RPC provider selection,
+recommended quorum configurations, future plans and community involvement,
+see [QuorumGate and Rosen Bridge](./docs/rosen-bridge.md).
+
 ## Architecture
 
 - `apps/gateway`: one Fastify server for `/rpc/:listenerSlug`, the management
