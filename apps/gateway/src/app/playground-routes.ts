@@ -591,6 +591,27 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
     }
   });
 
+  app.get<{ Params: { executionId: string }; Querystring: { after?: string } }>(
+    '/api/developer/playground/test-production/:executionId/progress',
+    async (request, reply) => {
+      const execution = activeProductionExecutions.get(request.params.executionId);
+      if (!execution) {
+        return reply.code(404).send({ error: 'Production test execution not found' });
+      }
+
+      const after = Number(request.query.after ?? 0);
+      if (!Number.isSafeInteger(after) || after < 0) {
+        return reply.code(400).send({ error: 'Invalid progress offset' });
+      }
+
+      reply.header('Cache-Control', 'no-store');
+      return {
+        results: execution.results.slice(after),
+        nextOffset: execution.results.length,
+      };
+    },
+  );
+
   app.post<{ Params: { executionId: string } }>(
     '/api/developer/playground/test-production/:executionId/cancel',
     async (request, reply) => {

@@ -5,17 +5,14 @@ import { firstValueFrom } from 'rxjs';
 import {
   LucideClock,
   LucideCopy,
-  LucideDownload,
   LucidePencil,
   LucidePlus,
   LucidePower,
   LucideSettings2,
   LucideTrash,
-  LucideUpload,
 } from '@lucide/angular';
 import type { ListenerSummary } from '@quorum-gate/shared-types';
 import { PageState, errorMessage } from '../page-state';
-import { downloadConfiguration } from './configuration';
 
 @Component({
   standalone: true,
@@ -25,13 +22,11 @@ import { downloadConfiguration } from './configuration';
     RouterLink,
     LucideClock,
     LucideCopy,
-    LucideDownload,
     LucidePencil,
     LucidePlus,
     LucidePower,
     LucideSettings2,
     LucideTrash,
-    LucideUpload,
   ],
   templateUrl: './listener-list.html',
 })
@@ -99,13 +94,6 @@ export class ListenerList extends PageState {
       await navigator.clipboard.writeText(
         `${location.origin}/rpc/${listener.slug}`,
       );
-    } catch (error) {
-      this.error.set(errorMessage(error));
-    }
-  }
-  protected async exportConfiguration(): Promise<void> {
-    try {
-      await downloadConfiguration(this.api);
     } catch (error) {
       this.error.set(errorMessage(error));
     }

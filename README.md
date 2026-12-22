@@ -118,8 +118,8 @@ management token in the dashboard; it is kept in tab-scoped session storage.
 Dashboard screens have their own routes: `/` lists listeners, `/listeners/new`
 creates one, `/listeners/:id` manages it, and `/listeners/:id/edit` and
 `/listeners/:id/history` open its editor and request history. Endpoint
-editors are under `/listeners/:id/endpoints/`, and configuration import is at
-`/configuration`. These routes support direct links and browser navigation.
+editors are under `/listeners/:id/endpoints/`. These routes support direct links
+and browser navigation.
 The listener list, listener health, and request history refresh every
 eight seconds while their respective pages are open.
 
@@ -189,8 +189,9 @@ strict majority. Change it in Advanced settings to reevaluate the collected
 responses without another RPC request. Consensus rejection does not change the
 comparison result, and remaining differences are still shown when consensus is
 accepted.
-During a run, completed test cases appear individually as results become
-available; the final response still contains the complete batch.
+During comparison and production test runs, completed test cases appear
+individually as results become available; the final response still contains the
+complete batch.
 
 Discovery keeps the configured historical reference for block and transaction
 cases separate from a recent logs reference, initially about ten blocks behind

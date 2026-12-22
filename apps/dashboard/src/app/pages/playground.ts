@@ -330,6 +330,39 @@ export class Playground implements OnInit {
     );
     this.statusMessage = 'Testing selected requests through the production RPC endpoint...';
 
+    const completed = new Set<string>();
+    let offset = 0;
+    const recordResults = (results: ProductionTestResult[]) => {
+      const existing = { ...this.session.productionTestResults() };
+      for (const result of results) {
+        completed.add(result.testCaseId);
+        const key = this.productionExecutionKey(result.testCaseId, listenerId);
+        existing[key] = [...(existing[key] ?? []), result];
+      }
+      this.session.productionTestResults.set(existing);
+      this.session.runningProductionTestCaseIds.update((ids) =>
+        ids.filter((id) => !completed.has(id)),
+      );
+    };
+    const progress = timer(500, 500)
+      .pipe(
+        exhaustMap(() => this.api.playgroundProductionProgress(executionId, offset)),
+      )
+      .subscribe({
+        next: (value) => {
+          offset = value.nextOffset;
+          recordResults(value.results);
+          this.statusMessage = `Testing production requests... ${completed.size} of ${selected.length} completed`;
+        },
+        error: (error) => {
+          const message = this.managementErrorMessage(
+            error,
+            'Unknown progress error',
+          );
+          this.statusMessage = `Live progress unavailable; waiting for final results: ${message}`;
+        },
+      });
+
     this.api
       .playgroundTestProduction({
         listenerId,
@@ -339,27 +372,21 @@ export class Playground implements OnInit {
           request: structuredClone(testCase.request),
         })),
       })
+      .pipe(
+        finalize(() => {
+          progress.unsubscribe();
+          this.session.runningProductionTestCaseIds.set([]);
+          this.session.productionTestRunning.set(false);
+          this.session.productionTestExecutionId.set(null);
+        }),
+      )
       .subscribe({
         next: (value: unknown) => {
           const response = value as { results: ProductionTestResult[] };
-          const existing = { ...this.session.productionTestResults() };
-          for (const result of response.results) {
-            const key = this.productionExecutionKey(
-              result.testCaseId,
-              listenerId,
-            );
-            existing[key] = [...(existing[key] ?? []), result];
-          }
-          this.session.productionTestResults.set(existing);
-          this.session.runningProductionTestCaseIds.set([]);
-          this.session.productionTestRunning.set(false);
-          this.session.productionTestExecutionId.set(null);
+          recordResults(response.results.slice(offset));
           this.statusMessage = 'Production testing completed';
         },
         error: (error) => {
-          this.session.runningProductionTestCaseIds.set([]);
-          this.session.productionTestRunning.set(false);
-          this.session.productionTestExecutionId.set(null);
           this.statusMessage = this.managementErrorMessage(
             error,
             'Production testing failed',

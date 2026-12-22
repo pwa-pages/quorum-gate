@@ -5,6 +5,7 @@ import { GatewayApi } from '../gateway-api';
 import type {
   ExecutionResult,
   PlaygroundTestCase,
+  ProductionTestResult,
 } from '../playground-session';
 import { Playground } from './playground';
 
@@ -305,11 +306,18 @@ describe('playground consensus evaluation', () => {
 });
 
 describe('playground execution progress', () => {
-  it('shows completed items during the run without duplicating final results', fakeAsync(() => {
+  beforeEach(() => {
     Object.defineProperty(globalThis, 'structuredClone', {
       value: (value: unknown) => JSON.parse(JSON.stringify(value)),
       configurable: true,
     });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, 'structuredClone');
+  });
+
+  it('shows completed items during the run without duplicating final results', fakeAsync(() => {
     const execution = new Subject<unknown>();
     const progress = new Subject<{
       results: ExecutionResult[];
@@ -382,6 +390,115 @@ describe('playground execution progress', () => {
     expect(component.session.running()).toBe(false);
     tick(1000);
     expect(getProgress).toHaveBeenCalledTimes(1);
-    Reflect.deleteProperty(globalThis, 'structuredClone');
+  }));
+
+  it('shows production results as they finish and appends only unseen final results', fakeAsync(() => {
+    const execution = new Subject<unknown>();
+    const progress = new Subject<{
+      results: ProductionTestResult[];
+      nextOffset: number;
+    }>();
+    const getProgress = jest.fn(() => progress);
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [{
+        provide: GatewayApi,
+        useValue: {
+          listeners: () => of([]),
+          developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }),
+          playgroundTestProduction: () => execution,
+          playgroundProductionProgress: getProgress,
+        },
+      }],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const cases: PlaygroundTestCase[] = ['a', 'b'].map((id) => ({
+      id,
+      method: 'eth_chainId',
+      name: id,
+      description: id,
+      category: 'dynamic',
+      request: { jsonrpc: '2.0', id, method: 'eth_chainId' },
+      selected: true,
+    }));
+    component.session.selectedListenerId.set('listener');
+    component.session.testCases.set(cases);
+    const result = (index: number): ProductionTestResult => ({
+      executionId: 'run',
+      testCaseId: cases[index].id,
+      request: cases[index].request,
+      listener: {
+        id: 'listener', slug: 'listener', name: 'Listener', blockchain: 'bsc',
+        quorum: 1, enabledProviderCount: 1, timeoutMs: 1000,
+      },
+      executionTimestamp: '2026-01-01T00:00:00.000Z',
+      status: index === 0 ? 'accepted' : 'rejected',
+      durationMs: 1,
+      responseSize: 1,
+      rawResponse: '{}',
+    });
+    component.runProductionAll();
+    expect(component.productionStatus('a')).toBe('running');
+    tick(500);
+    const first = result(0);
+    progress.next({ results: [first], nextOffset: 1 });
+    expect(component.statusMessage).toContain('1 of 2 completed');
+    progress.error(new Error('progress failed'));
+    fixture.detectChanges();
+    expect(component.productionStatus('a')).toBe('accepted');
+    expect(component.productionStatus('b')).toBe('running');
+    expect(fixture.nativeElement.textContent).toContain('Live progress unavailable');
+    const second = result(1);
+    execution.next({ results: [first, second] });
+    execution.complete();
+    expect(component.productionStatus('b')).toBe('rejected');
+    expect(component.session.productionTestResults()['listener:a']).toEqual([first]);
+    expect(component.session.productionTestResults()['listener:b']).toEqual([second]);
+    expect(component.session.productionTestRunning()).toBe(false);
+    expect(component.session.productionTestExecutionId()).toBeNull();
+    tick(1000);
+    expect(getProgress).toHaveBeenCalledTimes(1);
+  }));
+
+  it('reports progress errors and clears production running state on execution error', fakeAsync(() => {
+    const execution = new Subject<unknown>();
+    const progress = new Subject<{
+      results: ProductionTestResult[];
+      nextOffset: number;
+    }>();
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [{
+        provide: GatewayApi,
+        useValue: {
+          listeners: () => of([]),
+          developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }),
+          playgroundTestProduction: () => execution,
+          playgroundProductionProgress: () => progress,
+        },
+      }],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const testCase: PlaygroundTestCase = {
+      id: 'a', method: 'eth_chainId', name: 'a', description: 'a',
+      category: 'dynamic',
+      request: { jsonrpc: '2.0', id: 'a', method: 'eth_chainId' },
+      selected: true,
+    };
+    component.session.selectedListenerId.set('listener');
+    component.session.testCases.set([testCase]);
+    component.runProductionAll();
+    tick(500);
+    progress.error(new Error('progress failed'));
+    expect(component.statusMessage).toContain('Live progress unavailable');
+    execution.error(new Error('execution failed'));
+    expect(component.session.productionTestRunning()).toBe(false);
+    expect(component.session.runningProductionTestCaseIds()).toEqual([]);
+    expect(component.session.productionTestExecutionId()).toBeNull();
+    expect(component.statusMessage).toContain('execution failed');
   }));
 });

@@ -5,7 +5,6 @@ import { ListenerDetail } from './pages/listener-detail';
 import { ListenerEditor } from './pages/listener-editor';
 import { EndpointEditor } from './pages/endpoint-editor';
 import { History } from './pages/history';
-import { Configuration } from './pages/configuration';
 import { Performance } from './pages/performance';
 import { Playground } from './pages/playground';
 
@@ -15,7 +14,6 @@ export const appRoutes: Route[] = [
     component: Home,
     children: [
       { path: '', component: ListenerList },
-      { path: 'configuration', component: Configuration },
       { path: 'developer/playground', component: Playground },
       { path: 'listeners/new', component: ListenerEditor },
       { path: 'listeners/:listenerId/edit', component: ListenerEditor },

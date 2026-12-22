@@ -650,6 +650,73 @@ describe('QuorumGate gateway', () => {
     expect(expired.statusCode).toBe(404);
   });
 
+  it('reports completed production test cases while the batch is still running', async () => {
+    await app.close();
+    app = createApp({
+      repository,
+      config: {
+        logLevel: 'silent',
+        developerMode: true,
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    let started = 0;
+    let secondStarted: () => void = () => undefined;
+    const secondRequest = new Promise<void>((resolve) => {
+      secondStarted = resolve;
+    });
+    const url = await startUpstream(
+      (request) => ({
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: (request as { id: string }).id,
+          result: '0x38',
+        }),
+      }),
+      500,
+      (event) => {
+        if (event === 'start' && ++started === 2) {
+          secondStarted();
+        }
+      },
+    );
+    await saveListener(activeListener('production-progress', [endpoint('a', url)]));
+    const pending = app.inject({
+      method: 'POST',
+      url: '/api/developer/playground/test-production',
+      headers: managementHeaders,
+      payload: {
+        listenerId: 'production-progress',
+        executionId: 'production-progress-test',
+        testCases: ['first', 'second'].map((id) => ({
+          id,
+          request: { jsonrpc: '2.0', id, method: 'eth_chainId', params: [] },
+        })),
+      },
+    });
+    await secondRequest;
+    const progressUrl =
+      '/api/developer/playground/test-production/production-progress-test/progress';
+    const progress = await app.inject({ url: `${progressUrl}?after=0`, headers: managementHeaders });
+    expect(progress.statusCode).toBe(200);
+    expect(progress.headers['cache-control']).toBe('no-store');
+    expect(progress.json()).toMatchObject({
+      nextOffset: 1,
+      results: [{ testCaseId: 'first', status: 'accepted' }],
+    });
+    const after = await app.inject({ url: `${progressUrl}?after=1`, headers: managementHeaders });
+    expect(after.json()).toEqual({ nextOffset: 1, results: [] });
+    const invalid = await app.inject({ url: `${progressUrl}?after=-1`, headers: managementHeaders });
+    expect(invalid.statusCode).toBe(400);
+    expect((await app.inject({ url: progressUrl })).statusCode).toBe(401);
+    const final = await pending;
+    expect(final.json().results).toHaveLength(2);
+    expect((await app.inject({ url: progressUrl, headers: managementHeaders })).statusCode).toBe(404);
+  });
+
   it('evaluates production consensus for every quorum without cancelling providers or recording monitoring', async () => {
     await app.close();
     app = createApp({

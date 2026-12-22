@@ -1,7 +1,6 @@
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import type {
-  ConfigurationExport,
   EndpointTestResult,
   ListenerStatistics,
   ListenerSummary,
@@ -92,6 +91,16 @@ export class GatewayApi {
     return this.http.post<unknown>(
       '/api/developer/playground/test-production',
       value,
+      { headers: this.headers },
+    );
+  }
+
+  playgroundProductionProgress(executionId: string, after: number) {
+    return this.http.get<{
+      results: import('./playground-session').ProductionTestResult[];
+      nextOffset: number;
+    }>(
+      `/api/developer/playground/test-production/${encodeURIComponent(executionId)}/progress?after=${after}`,
       { headers: this.headers },
     );
   }
@@ -245,15 +254,4 @@ export class GatewayApi {
     >(`/api/listeners/${listenerId}/health`, { headers: this.headers });
   }
 
-  exportConfiguration() {
-    return this.http.get<ConfigurationExport>('/api/listeners/export', {
-      headers: this.headers,
-    });
-  }
-
-  importConfiguration(value: unknown) {
-    return this.http.post<ListenerSummary[]>('/api/listeners/import', value, {
-      headers: this.headers,
-    });
-  }
 }

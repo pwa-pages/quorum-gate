@@ -51,8 +51,6 @@ describe('routed dashboard', () => {
     updateEndpoint: jest.Mock;
     addEndpoint: jest.Mock;
     testEndpoint: jest.Mock;
-    importConfiguration: jest.Mock;
-    exportConfiguration: jest.Mock;
     developerPlaygroundStatus?: jest.Mock;
   };
   let harness: RouterTestingHarness;
@@ -101,8 +99,6 @@ describe('routed dashboard', () => {
       updateEndpoint: jest.fn(() => of([])),
       addEndpoint: jest.fn(() => of([])),
       testEndpoint: jest.fn(() => of({ endpointId: 'node', success: true })),
-      importConfiguration: jest.fn(() => of([])),
-      exportConfiguration: jest.fn(() => of({ version: 2, listeners: [] })),
     };
     TestBed.configureTestingModule({
       providers: [
@@ -419,7 +415,7 @@ describe('routed dashboard', () => {
     harness.fixture.destroy();
   }));
 
-  it('provides persistent navigation for listeners and configuration', fakeAsync(() => {
+  it('provides persistent navigation for listeners', fakeAsync(() => {
     sessionStorage.setItem('quorumgate-api-token', 'test-token');
     const element = start('/');
     const navigation = element.querySelector<HTMLElement>(
@@ -429,12 +425,7 @@ describe('routed dashboard', () => {
     const links = navigation?.querySelectorAll<HTMLAnchorElement>('a');
     expect(links?.[0].textContent).toContain('RPC listeners');
     expect(links?.[0].getAttribute('aria-current')).toBe('page');
-    links?.[1].click();
-    flushMicrotasks();
-    tick(0);
-    harness.detectChanges();
-    expect(TestBed.inject(Router).url).toBe('/configuration');
-    expect(links?.[1].getAttribute('aria-current')).toBe('page');
+    expect(links).toHaveLength(1);
     navigate('/listeners/one');
     expect(links?.[0].classList.contains('section-active')).toBe(true);
     harness.fixture.destroy();
@@ -661,31 +652,6 @@ describe('routed dashboard', () => {
     expect(element.textContent).toContain('Listener two');
     expect(element.textContent).not.toContain('Listener one');
     expect(api.monitoring).toHaveBeenCalledWith('two');
-    harness.fixture.destroy();
-  }));
-
-  it('imports configuration through its routed page and surfaces failures', fakeAsync(() => {
-    sessionStorage.setItem('quorumgate-api-token', 'test-token');
-    const element = start('/configuration');
-    const textarea = element.querySelector<HTMLTextAreaElement>('#import-json');
-    expect(textarea).not.toBeNull();
-    if (textarea) {
-      textarea.value = '{"version":1,"listeners":[]}';
-      textarea.dispatchEvent(new Event('input'));
-    }
-    api.importConfiguration.mockReturnValueOnce(
-      throwError(() => new Error('Invalid configuration')),
-    );
-    click(element, 'Import');
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      'Invalid configuration',
-    );
-    click(element, 'Import');
-    expect(api.importConfiguration).toHaveBeenLastCalledWith({
-      version: 1,
-      listeners: [],
-    });
-    expect(textarea?.value).toBe('');
     harness.fixture.destroy();
   }));
 
