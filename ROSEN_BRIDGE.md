@@ -2,7 +2,7 @@
 
 This page describes the motivation, current status and future plans for QuorumGate in relation to Rosen Bridge.
 
-For general information, installation, configuration and usage instructions, see the [main QuorumGate README](../README.md).
+For general information, installation, configuration and usage instructions, see the [main QuorumGate README](README.md).
 
 ## Background and motivation
 
@@ -72,7 +72,7 @@ Feedback, suggestions and contributions from Rosen Bridge watcher operators are 
 
 ## Getting started
 
-See the [main QuorumGate README](../README.md) for installation, configuration and usage instructions.
+See the [main QuorumGate README](README.md) for installation, configuration and usage instructions.
 
 The source code and published npm packages are available at:
 

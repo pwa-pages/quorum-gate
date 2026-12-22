@@ -13,7 +13,7 @@ used by its developer for Rosen Bridge BSC watchers.
 
 For background information, operational experience, RPC provider selection,
 recommended quorum configurations, future plans and community involvement,
-see [QuorumGate and Rosen Bridge](./docs/rosen-bridge.md).
+see [QuorumGate and Rosen Bridge](./ROSEN_BRIDGE.md).
 
 ## Architecture
 
