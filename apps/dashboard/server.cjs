@@ -2,10 +2,74 @@
 
 const http = require('node:http');
 const https = require('node:https');
-const { extname, join } = require('node:path');
+const { readFileSync } = require('node:fs');
+const { extname, join, resolve } = require('node:path');
 
 const fastifyStatic = require('@fastify/static');
 const fastify = require('fastify');
+
+const DEFAULT_CONFIG = {
+  gatewayUrl: 'http://localhost:8080',
+  host: '127.0.0.1',
+  port: 4200,
+};
+
+function configPathFromArgs(args) {
+  const index = args.indexOf('--config');
+  if (index < 0) {
+    return undefined;
+  }
+  const path = args[index + 1];
+  if (!path || path.startsWith('--')) {
+    throw new Error('--config requires a file path');
+  }
+  if (args.indexOf('--config', index + 1) >= 0) {
+    throw new Error('--config may only be specified once');
+  }
+  return resolve(path);
+}
+
+function loadDashboardConfig(configPath) {
+  const file = configPath
+    ? resolve(configPath)
+    : resolve(process.cwd(), 'quorumgate-dashboard.json');
+  let input = {};
+  try {
+    input = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (
+      configPath ||
+      (error instanceof Error && !('code' in error && error.code === 'ENOENT'))
+    ) {
+      throw new Error(
+        `Unable to load dashboard configuration "${file}": ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Dashboard configuration must be a JSON object');
+  }
+  const allowedKeys = new Set(['gatewayUrl', 'host', 'port']);
+  if (Object.keys(input).some((key) => !allowedKeys.has(key))) {
+    throw new Error('Dashboard configuration contains an unknown setting');
+  }
+
+  const config = { ...DEFAULT_CONFIG, ...input };
+  if (typeof config.gatewayUrl !== 'string' || !config.gatewayUrl) {
+    throw new Error('gatewayUrl must be a non-empty string');
+  }
+  if (typeof config.host !== 'string' || !config.host) {
+    throw new Error('host must be a non-empty string');
+  }
+  if (
+    !Number.isInteger(config.port) ||
+    config.port < 1 ||
+    config.port > 65535
+  ) {
+    throw new Error('port must be an integer between 1 and 65535');
+  }
+  return config;
+}
 
 function createDashboardServer({ gatewayUrl, browserPath, logger = true }) {
   const upstream = new URL(gatewayUrl);
@@ -18,9 +82,7 @@ function createDashboardServer({ gatewayUrl, browserPath, logger = true }) {
     upstream.search ||
     upstream.hash
   ) {
-    throw new Error(
-      'GATEWAY_URL must be an HTTP(S) origin without credentials',
-    );
+    throw new Error('gatewayUrl must be an HTTP(S) origin without credentials');
   }
 
   const app = fastify({ logger });
@@ -86,15 +148,16 @@ function createDashboardServer({ gatewayUrl, browserPath, logger = true }) {
 }
 
 if (require.main === module) {
+  const config = loadDashboardConfig(configPathFromArgs(process.argv.slice(2)));
   const app = createDashboardServer({
-    gatewayUrl: process.env.QUORUMGATE_GATEWAY_URL || 'http://localhost:8080',
+    gatewayUrl: config.gatewayUrl,
     browserPath: join(__dirname, 'browser'),
   });
 
   app
     .listen({
-      host: process.env.QUORUMGATE_DASHBOARD_HOST || '127.0.0.1',
-      port: Number(process.env.QUORUMGATE_DASHBOARD_PORT || 4200),
+      host: config.host,
+      port: config.port,
     })
     .catch((error) => {
       app.log.error(error);
@@ -102,4 +165,8 @@ if (require.main === module) {
     });
 }
 
-module.exports = { createDashboardServer };
+module.exports = {
+  configPathFromArgs,
+  createDashboardServer,
+  loadDashboardConfig,
+};

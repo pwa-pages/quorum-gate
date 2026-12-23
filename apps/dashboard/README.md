@@ -49,18 +49,27 @@ token, and configure a listener and its providers. The dashboard uses the
 gateway management API; RPC clients should connect directly to the gateway's
 `/rpc/<listener-slug>` endpoint, not the dashboard.
 
-By default, the dashboard listens on `127.0.0.1:4200` and proxies `/api`
-requests to `http://localhost:8080`. Override these settings when necessary:
+The standalone dashboard reads `./quorumgate-dashboard.json` when present and
+uses the defaults below when the file is absent. To use a different file, start
+it with `--config`:
 
 ```sh
-QUORUMGATE_DASHBOARD_HOST=127.0.0.1 \
-QUORUMGATE_DASHBOARD_PORT=4200 \
-QUORUMGATE_GATEWAY_URL=http://localhost:8080 \
-quorum-gate-dashboard
+quorum-gate-dashboard --config ./dashboard.json
 ```
 
-`QUORUMGATE_GATEWAY_URL` must be an HTTP(S) origin without credentials, a
-path, query, or fragment.
+For example, `quorumgate-dashboard.json` can contain:
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 4200,
+  "gatewayUrl": "http://localhost:8080"
+}
+```
+
+`gatewayUrl` must be an HTTP(S) origin without credentials, a path, query, or
+fragment. The Angular development server uses its configured proxy and does
+not load the standalone dashboard configuration file.
 
 ## Security and limitations
 

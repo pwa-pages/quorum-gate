@@ -445,12 +445,13 @@ quorum-gate-dashboard
 ```
 
 The gateway can also start without `--config`, using `./quorumgate.json` if
-present or its defaults otherwise. The standalone dashboard listens on
-`127.0.0.1:4200` and proxies `/api` to `http://localhost:8080`. Override these
-with `QUORUMGATE_DASHBOARD_HOST`, `QUORUMGATE_DASHBOARD_PORT`, and
-`QUORUMGATE_GATEWAY_URL` (an HTTP(S) origin), respectively. The dashboard
-does not provide TLS or its own authentication; protect it and the gateway
-with appropriate network controls and a TLS terminator when exposed remotely.
+present or its defaults otherwise. The standalone dashboard reads
+`./quorumgate-dashboard.json` if present or uses its defaults otherwise; use
+`quorum-gate-dashboard --config ./dashboard.json` to select another file. Its
+configuration supports `host`, `port`, and `gatewayUrl` (an HTTP(S) origin).
+The dashboard does not provide TLS or its own authentication; protect it and
+the gateway with appropriate network controls and a TLS terminator when
+exposed remotely.
 The standalone gateway does not require the dashboard package and serves only
 its API when the workspace-built dashboard assets are absent.
 

@@ -5,7 +5,66 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 
-const { createDashboardServer } = require('../apps/dashboard/server.cjs');
+const {
+  configPathFromArgs,
+  createDashboardServer,
+  loadDashboardConfig,
+} = require('../apps/dashboard/server.cjs');
+
+test('dashboard configuration uses defaults and loads a selected JSON file', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'quorumgate-dashboard-config-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+
+  const previousDirectory = process.cwd();
+  process.chdir(directory);
+  try {
+    assert.deepEqual(loadDashboardConfig(), {
+      gatewayUrl: 'http://localhost:8080',
+      host: '127.0.0.1',
+      port: 4200,
+    });
+  } finally {
+    process.chdir(previousDirectory);
+  }
+
+  const file = join(directory, 'dashboard.json');
+  writeFileSync(
+    file,
+    JSON.stringify({
+      gatewayUrl: 'https://gateway.example',
+      host: '0.0.0.0',
+      port: 8081,
+    }),
+  );
+  assert.deepEqual(loadDashboardConfig(file), {
+    gatewayUrl: 'https://gateway.example',
+    host: '0.0.0.0',
+    port: 8081,
+  });
+});
+
+test('dashboard configuration rejects invalid settings and config arguments', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'quorumgate-dashboard-config-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+
+  const file = join(directory, 'invalid.json');
+  assert.throws(
+    () => loadDashboardConfig(join(directory, 'missing.json')),
+    /Unable to load dashboard configuration/,
+  );
+  writeFileSync(file, '{"port":0}');
+  assert.throws(() => loadDashboardConfig(file), /port must be an integer/);
+  writeFileSync(file, '{"unexpected":true}');
+  assert.throws(() => loadDashboardConfig(file), /unknown setting/);
+  writeFileSync(file, '[]');
+  assert.throws(() => loadDashboardConfig(file), /must be a JSON object/);
+  assert.equal(configPathFromArgs(['--config', file]), file);
+  assert.throws(() => configPathFromArgs(['--config']), /requires a file path/);
+  assert.throws(
+    () => configPathFromArgs(['--config', 'one.json', '--config', 'two.json']),
+    /may only be specified once/,
+  );
+});
 
 test('dashboard serves SPA routes and proxies API requests and failures', async (t) => {
   const browserPath = mkdtempSync(join(tmpdir(), 'quorumgate-dashboard-'));
