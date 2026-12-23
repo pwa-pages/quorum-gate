@@ -72,7 +72,6 @@ For example, `quorumgate.json` can contain:
   "host": "localhost",
   "port": 8080,
   "databasePath": "./data/quorumgate.sqlite",
-  "diagnosticResponses": false,
   "managementApi": {
     "allowPrivateUpstreams": false
   }
@@ -107,7 +106,8 @@ uses the token as a bearer credential; `/api/health` is unauthenticated.
 - Private upstream addresses are blocked by default. Enable
   `managementApi.allowPrivateUpstreams` only when needed and trusted.
 - Monitoring and diagnostics are bounded and retained according to their
-  configured limits; diagnostic response collection is disabled by default.
+  configured limits; diagnostic response collection is a per-listener option
+  and is disabled by default.
 
 See the [GitHub repository](https://github.com/pwa-pages/quorum-gate) for the
 supported RPC methods, configuration reference, retention details, and

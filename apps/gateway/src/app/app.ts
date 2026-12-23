@@ -64,8 +64,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
       )
       .map((listener) => ({
         ...listener,
-        diagnosticResponses:
-          listener.diagnosticResponses ?? config.diagnosticResponses,
+        diagnosticResponses: listener.diagnosticResponses ?? false,
       }))
       .map(freezeListener)
       .map((listener) => [listener.id, listener]),

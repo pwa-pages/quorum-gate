@@ -16,7 +16,6 @@ export interface GatewayConfig {
   maxResponseBytes: number;
   maxConcurrentUpstreamRequests: number;
   monitoringQueueSize: number;
-  diagnosticResponses: boolean;
   diagnosticRetentionDays: number;
   diagnosticMaxRecords: number;
   diagnosticMaxBytes: number;
@@ -48,7 +47,6 @@ export const DEFAULT_CONFIG: GatewayConfig = {
   maxResponseBytes: 4 * 1024 * 1024,
   maxConcurrentUpstreamRequests: 32,
   monitoringQueueSize: 1000,
-  diagnosticResponses: false,
   diagnosticRetentionDays: 7,
   diagnosticMaxRecords: 5_000,
   diagnosticMaxBytes: 16 * 1024,
@@ -99,7 +97,6 @@ export function loadConfig(configPath?: string): GatewayConfig {
     'maxResponseBytes',
     'maxConcurrentUpstreamRequests',
     'monitoringQueueSize',
-    'diagnosticResponses',
     'diagnosticRetentionDays',
     'diagnosticMaxRecords',
     'diagnosticMaxBytes',
@@ -211,9 +208,6 @@ export function loadConfig(configPath?: string): GatewayConfig {
   }
   if (!positiveInteger(config.monitoringQueueSize)) {
     invalidSettings.push('monitoringQueueSize must be a positive safe integer');
-  }
-  if (typeof config.diagnosticResponses !== 'boolean') {
-    invalidSettings.push('diagnosticResponses must be a boolean');
   }
   if (!positiveInteger(config.diagnosticRetentionDays)) {
     invalidSettings.push(

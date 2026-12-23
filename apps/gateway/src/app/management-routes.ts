@@ -104,8 +104,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
     );
     const listener = {
       ...normalized,
-      diagnosticResponses:
-        normalized.diagnosticResponses ?? config.diagnosticResponses,
+      diagnosticResponses: normalized.diagnosticResponses ?? false,
     };
     if (listeners.has(listener.id)) {
       return reply.code(409).send({ error: 'Listener ID already exists' });
@@ -140,7 +139,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         diagnosticResponses:
           normalized.diagnosticResponses ??
           existing.diagnosticResponses ??
-          config.diagnosticResponses,
+          false,
       };
       if (listener.id !== existing.id) {
         return reply.code(400).send({ error: 'Listener ID cannot be changed' });
@@ -380,7 +379,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
           diagnosticResponses:
             normalized.diagnosticResponses ??
             existing?.diagnosticResponses ??
-            config.diagnosticResponses,
+            false,
         };
       } catch (error) {
         throw new BadRequestError(

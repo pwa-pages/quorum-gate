@@ -13,7 +13,7 @@ describe('application configuration', () => {
       expect(config.host).toBe('localhost');
       expect(config.port).toBe(8080);
       expect(config.maxBatchSize).toBe(100);
-      expect(config.diagnosticResponses).toBe(false);
+      expect(config).not.toHaveProperty('diagnosticResponses');
       expect(config.diagnosticRetentionDays).toBe(7);
       expect(config.monitoringRetention).toBe(1);
       expect(config.monitoringMaxRecords).toBe(100_000);
@@ -42,10 +42,8 @@ describe('application configuration', () => {
       );
       writeFileSync(file, '{"unexpected":true}');
       expect(() => loadConfig(file)).toThrow('unknown setting');
-      writeFileSync(file, '{"diagnosticResponses":"true"}');
-      expect(() => loadConfig(file)).toThrow(
-        'diagnosticResponses must be a boolean',
-      );
+      writeFileSync(file, '{"diagnosticResponses":false}');
+      expect(() => loadConfig(file)).toThrow('unknown setting');
       writeFileSync(
         file,
         '{"diagnosticRetentionDays":0,"diagnosticMaxRecords":0}',

@@ -15,7 +15,6 @@
   "maxResponseBytes": 4194304,
   "maxConcurrentUpstreamRequests": 32,
   "monitoringQueueSize": 1000,
-  "diagnosticResponses": false,
   "diagnosticRetentionDays": 7,
   "diagnosticMaxRecords": 5000,
   "diagnosticMaxBytes": 16384,
