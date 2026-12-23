@@ -43,6 +43,19 @@
 - Prefer existing dependencies and native platform functionality.
 - Obtain approval before introducing new dependencies.
 
+## Refactoring discipline
+
+- Treat structural refactoring as behaviour-preserving work, not an opportunity to optimize or redesign existing implementations.
+- Preserve algorithms, data structures, execution order, error semantics, resource ownership and observable behaviour, including edge cases.
+- If a structural improvement requires a behavioural change, report it separately and obtain approval before implementing it.
+- For broad refactoring requests, maintain a plan covering the entire requested scope and track reviewed, modified and remaining components.
+- Do not silently narrow the scope or stop after the first successful extraction. Review all requested areas, but modify only where improvements are justified.
+- Work incrementally in cohesive, independently verifiable steps.
+- Compare each changed file against its pre-refactoring state, preserving any existing user changes.
+- Review actual diffs for unintended behavioural changes, not merely file size or test results.
+- Add targeted regression or characterization tests when existing coverage is insufficient for a critical refactoring.
+- Passing tests alone does not establish behavioural equivalence; report any remaining uncertainty.
+
 ## Composition roots
 
 - Keep composition roots focused on component construction, dependency wiring and application lifecycle.
@@ -153,6 +166,9 @@
 - Do not remove or weaken tests to conceal failures.
 - Run applicable tests, type checking, strict linting and production builds.
 - Never bypass release quality gates.
+- Inspect the actual saved source files and Git diffs before validation; confirm that the intended changes are present.
+- Validate the final on-disk implementation. Do not rely on cached results as evidence of a fresh validation run when verifying a refactoring.
+- If relevant source files change after validation, repeat the affected checks.
 - Report actual validation results, including interrupted or blocked commands.
 
 ## Packaging and documentation
@@ -172,10 +188,15 @@
 - Propose significant architectural or security-sensitive changes before implementation unless explicitly authorized.
 - Preserve existing user changes and unrelated functionality.
 - Avoid unrelated refactoring and unnecessary compatibility layers.
-- Prefer incremental, behaviour-preserving refactoring over large architectural rewrites.
 - Do not perform destructive Git or configuration operations without approval.
 - Report important decisions, removed functionality, validation results and unresolved issues.
 - Explicitly report changes affecting consensus, security, configuration or database compatibility.
-- Never claim work is complete when required implementation or validation remains unfinished.
+- Before reporting completion, inspect the final saved files and Git status/diffs, including relevant untracked files. Confirm every claimed modification is present and matches the validated implementation.
+- If unexpected modifications or missing changes are detected, stop modifying files, investigate read-only and report the evidence and uncertainty.
+- Do not attribute unexpected changes to the user, editor or another process without evidence.
+- Never silently restore, overwrite or revert unexpected changes.
+- Report reviewed areas, actual changes, remaining work and unresolved issues against the requested scope.
+- Never claim work is complete when required implementation, review or validation remains unfinished.
 
 QuorumGate should become simpler, more reliable, easier to understand and easier to maintain as it evolves.
+

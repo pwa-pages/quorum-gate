@@ -37,8 +37,8 @@ export interface CreateAppOptions {
   monitoringDatabase?: DatabaseSync;
 }
 
-export function createApp(options: CreateAppOptions = {}): FastifyInstance {
-  const config: GatewayConfig = {
+function mergeGatewayConfig(options: CreateAppOptions): GatewayConfig {
+  return {
     ...DEFAULT_CONFIG,
     ...options.config,
     managementApi: {
@@ -46,17 +46,19 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
       ...options.config?.managementApi,
     },
   };
-  const repositoryStartedAt = performance.now();
-  const repository =
-    options.repository ??
-    new GatewayRepository(config.databasePath);
-  const repositoryInitializationDurationMs =
-    performance.now() - repositoryStartedAt;
-  const blockchainHandlers = new BlockchainHandlerRegistry();
-  blockchainHandlers.register(new BscRpcHandler());
+}
 
-  const listenerInitializationStartedAt = performance.now();
-  const listeners = new Map<string, RpcListener>(
+function createBlockchainHandlers(): BlockchainHandlerRegistry {
+  const handlers = new BlockchainHandlerRegistry();
+  handlers.register(new BscRpcHandler());
+  return handlers;
+}
+
+function initializeListeners(
+  repository: GatewayRepository,
+  blockchainHandlers: BlockchainHandlerRegistry,
+): Map<string, RpcListener> {
+  return new Map<string, RpcListener>(
     repository
       .listListeners()
       .map((listener) =>
@@ -69,6 +71,49 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
       .map(freezeListener)
       .map((listener) => [listener.id, listener]),
   );
+}
+
+function getErrorStatus(error: unknown): number {
+  const candidateStatus =
+    typeof error === 'object' &&
+    error !== null &&
+    'statusCode' in error &&
+    typeof error.statusCode === 'number'
+      ? error.statusCode
+      : undefined;
+
+  if (
+    candidateStatus !== undefined &&
+    candidateStatus >= 400 &&
+    candidateStatus < 600
+  ) {
+    return candidateStatus;
+  }
+  return error instanceof BadRequestError ? 400 : 500;
+}
+
+function getErrorMessage(error: unknown, statusCode: number): string {
+  if (statusCode === 413) {
+    return 'Request body exceeds size limit';
+  }
+  if (statusCode >= 500) {
+    return 'Internal Server Error';
+  }
+  return error instanceof Error ? error.message : 'Request rejected';
+}
+
+export function createApp(options: CreateAppOptions = {}): FastifyInstance {
+  const config = mergeGatewayConfig(options);
+  const repositoryStartedAt = performance.now();
+  const repository =
+    options.repository ??
+    new GatewayRepository(config.databasePath);
+  const repositoryInitializationDurationMs =
+    performance.now() - repositoryStartedAt;
+  const blockchainHandlers = createBlockchainHandlers();
+
+  const listenerInitializationStartedAt = performance.now();
+  const listeners = initializeListeners(repository, blockchainHandlers);
   const listenerInitializationDurationMs =
     performance.now() - listenerInitializationStartedAt;
 
@@ -150,33 +195,8 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
 
   app.setErrorHandler((error, request, reply) => {
     app.log.warn({ err: error }, 'Request rejected');
-    const candidateStatus =
-      typeof error === 'object' &&
-      error !== null &&
-      'statusCode' in error &&
-      typeof error.statusCode === 'number'
-        ? error.statusCode
-        : undefined;
-    let statusCode = 500;
-
-    if (
-      candidateStatus !== undefined &&
-      candidateStatus >= 400 &&
-      candidateStatus < 600
-    ) {
-      statusCode = candidateStatus;
-    } else if (error instanceof BadRequestError) {
-      statusCode = 400;
-    }
-    let errorMessage = 'Request rejected';
-
-    if (statusCode === 413) {
-      errorMessage = 'Request body exceeds size limit';
-    } else if (statusCode >= 500) {
-      errorMessage = 'Internal Server Error';
-    } else if (error instanceof Error) {
-      errorMessage = error.message;
-    }
+    const statusCode = getErrorStatus(error);
+    const errorMessage = getErrorMessage(error, statusCode);
 
     return reply.code(statusCode).send({ error: errorMessage });
   });
