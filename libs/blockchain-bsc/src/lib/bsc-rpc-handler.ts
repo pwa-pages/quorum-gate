@@ -43,6 +43,34 @@ const BLOCK_SIZE_EXCLUDED_METHODS = new Set([
   'eth_getBlockByNumber',
 ]);
 
+const LATEST_STATE_METHODS = new Set([
+  'eth_getBalance',
+  'eth_getTransactionCount',
+  'eth_getCode',
+  'eth_getStorageAt',
+  'eth_call',
+  'eth_estimateGas',
+]);
+
+const PENDING_BLOCK_TAG_METHODS = new Set([
+  'eth_getBlockByNumber',
+  'eth_getBlockTransactionCountByNumber',
+  'eth_getTransactionByBlockNumberAndIndex',
+  'eth_getBlockReceipts',
+]);
+
+const METHOD_SPECIFIC_REQUEST_VALIDATION = new Set([
+  'eth_syncing',
+  'eth_getBalance',
+  'eth_getTransactionCount',
+  'eth_getCode',
+  'eth_getStorageAt',
+  'eth_getBlockByNumber',
+  'eth_getBlockTransactionCountByNumber',
+  'eth_getTransactionByBlockNumberAndIndex',
+  'eth_getLogs',
+]);
+
 export class BscRpcHandler implements BlockchainRpcHandler {
   readonly chainId = 'bsc';
   readonly name = 'BNB Smart Chain';
@@ -122,14 +150,7 @@ export class BscRpcHandler implements BlockchainRpcHandler {
     const method = request['method'] as string;
     const stateIndex = method === 'eth_getStorageAt' ? 2 : 1;
     if (
-      [
-        'eth_getBalance',
-        'eth_getTransactionCount',
-        'eth_getCode',
-        'eth_getStorageAt',
-        'eth_call',
-        'eth_estimateGas',
-      ].includes(method) &&
+      LATEST_STATE_METHODS.has(method) &&
       params.length > stateIndex &&
       params[stateIndex] !== 'latest'
     ) {
@@ -141,15 +162,9 @@ export class BscRpcHandler implements BlockchainRpcHandler {
       );
     }
 
-    const hasBlockTag = [
-      'eth_getBlockByNumber',
-      'eth_getBlockTransactionCountByNumber',
-      'eth_getTransactionByBlockNumberAndIndex',
-      'eth_getBlockReceipts',
-    ].includes(method);
     const filter = params[0];
     if (
-      (hasBlockTag && params[0] === 'pending') ||
+      (PENDING_BLOCK_TAG_METHODS.has(method) && params[0] === 'pending') ||
       (method === 'eth_getLogs' &&
         filter !== null &&
         typeof filter === 'object' &&
@@ -219,17 +234,8 @@ export class BscRpcHandler implements BlockchainRpcHandler {
   }
 
   describeProductionSupport(request: JsonRpcRequest): ProductionSupportCapabilities {
-    const methodSpecificRequestValidation = [
-      'eth_syncing',
-      'eth_getBalance',
-      'eth_getTransactionCount',
-      'eth_getCode',
-      'eth_getStorageAt',
-      'eth_getBlockByNumber',
-      'eth_getBlockTransactionCountByNumber',
-      'eth_getTransactionByBlockNumberAndIndex',
-      'eth_getLogs',
-    ].includes(request.method);
+    const methodSpecificRequestValidation =
+      METHOD_SPECIFIC_REQUEST_VALIDATION.has(request.method);
     const strategy = this.consensusStrategy(request);
     const rules = this.normalizationRules(request);
 

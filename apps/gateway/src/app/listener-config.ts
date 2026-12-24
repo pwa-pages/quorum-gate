@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isValidQuorum } from '@quorum-gate/core';
 import type { BlockchainHandlerRegistry } from '@quorum-gate/blockchain';
-import type { FastifyInstance, FastifyReply } from 'fastify';
 import type {
   RpcListener,
   UpstreamEndpoint,
@@ -180,37 +179,28 @@ export function normalizeEndpoint(
   return endpoint;
 }
 
-export async function saveListenerSet(
-  app: FastifyInstance,
-  reply: FastifyReply,
-  repository: GatewayRepository,
-  listeners: Map<string, RpcListener>,
-  nextListeners: RpcListener[],
-  blockchainHandlers: BlockchainHandlerRegistry,
-  monitoringStore: MonitoringStoreApi,
-  statusCode = 200,
-): Promise<unknown> {
-  try {
-    validateListenerSet(nextListeners, listeners, blockchainHandlers);
-  } catch (error) {
-    app.log.warn({ err: error }, 'Listener configuration was rejected');
-    return reply.code(400).send({ error: errorMessage(error) });
-  }
-  repository.saveListeners(nextListeners);
-  listeners.clear();
-  for (const listener of nextListeners) {
-    listeners.set(listener.id, freezeListener(listener));
-  }
-  if (statusCode === 204) {
-    return reply.code(204).send();
-  }
-  return reply
-    .code(statusCode)
-    .send(
-      nextListeners.map((listener) =>
-        listenerForApi(listener, monitoringStore),
-      ),
+export class ListenerConfigurationService {
+  constructor(
+    private readonly repository: GatewayRepository,
+    private readonly listeners: Map<string, RpcListener>,
+    private readonly blockchainHandlers: BlockchainHandlerRegistry,
+  ) {}
+
+  validate(nextListeners: RpcListener[]): void {
+    validateListenerSet(
+      nextListeners,
+      this.listeners,
+      this.blockchainHandlers,
     );
+  }
+
+  save(nextListeners: RpcListener[]): void {
+    this.repository.saveListeners(nextListeners);
+    this.listeners.clear();
+    for (const listener of nextListeners) {
+      this.listeners.set(listener.id, freezeListener(listener));
+    }
+  }
 }
 
 export function validateListenerSet(

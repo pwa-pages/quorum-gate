@@ -1,13 +1,27 @@
 import type {
   PerformanceFilter,
+  RpcListener,
   VerificationHistoryFilter,
 } from '@quorum-gate/shared-types';
+import type { FastifyInstance } from 'fastify';
 
 import { historyStatistics } from './listener-config';
-import type { ManagementRouteContext } from './management-routes';
+import type { MonitoringQueries } from './monitoring-queries';
+import type { MonitoringStoreApi } from './monitoring-store';
 import { matchesHistoryFilter } from './monitoring-queries';
 
-export function registerMonitoringRoutes(ctx: ManagementRouteContext): void {
+interface MonitoringRouteDependencies {
+  app: FastifyInstance;
+  listeners: Map<string, RpcListener>;
+  monitoringStore: MonitoringStoreApi;
+  monitoringQueries?: MonitoringQueries;
+  clearMonitoring: () => number;
+  metrics: () => Record<string, unknown>;
+}
+
+export function registerMonitoringRoutes(
+  ctx: MonitoringRouteDependencies,
+): void {
   const { app, listeners, monitoringStore } = ctx;
 
   app.delete('/api/monitoring', async () => {

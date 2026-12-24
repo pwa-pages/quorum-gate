@@ -1,5 +1,5 @@
 import { extname } from 'node:path';
-import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
+import { performance } from 'node:perf_hooks';
 
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -13,13 +13,20 @@ import { DEFAULT_CONFIG, type GatewayConfig } from './config';
 import { GatewayRepository } from './repository';
 import { UpstreamSemaphore } from './upstream-semaphore';
 import { BadRequestError } from './errors';
-import { freezeListener, normalizeListener } from './listener-config';
+import {
+  freezeListener,
+  ListenerConfigurationService,
+  normalizeListener,
+} from './listener-config';
 import { registerManagementRoutes } from './management-routes';
 import { registerRpcRoute } from './rpc-routes';
 import { registerPlaygroundRoutes } from './playground-routes';
+import { RpcEntryProcessor } from './rpc-entry';
+import { RpcRequestVerifier } from './rpc-request-verifier';
+import { RpcVerificationService } from './rpc-verification';
+import { GatewayMetrics } from './gateway-metrics';
 import {
   InMemoryMonitoringStore,
-  MONITORING_LIMITS,
   type MonitoringStoreApi,
 } from './monitoring-store';
 import { MonitoringPersistence } from './monitoring-persistence';
@@ -114,6 +121,11 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
 
   const listenerInitializationStartedAt = performance.now();
   const listeners = initializeListeners(repository, blockchainHandlers);
+  const listenerConfiguration = new ListenerConfigurationService(
+    repository,
+    listeners,
+    blockchainHandlers,
+  );
   const listenerInitializationDurationMs =
     performance.now() - listenerInitializationStartedAt;
 
@@ -136,6 +148,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
     config.maxConcurrentUpstreamRequests,
     config.maxConcurrentUpstreamRequests * 4,
   );
+  const verification = new RpcVerificationService(config, semaphore);
   const monitoringStore =
     options.monitoringStore ?? new InMemoryMonitoringStore();
   let monitoringDatabase = options.monitoringDatabase;
@@ -186,12 +199,11 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
           config,
         )
       : undefined;
-  const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
-  eventLoopDelay.enable();
-  const eventLoopStart = performance.eventLoopUtilization();
-  let httpRequestCount = 0;
-  let httpRequestDurationTotalMs = 0;
-  let httpRequestDurationMaxMs = 0;
+  const gatewayMetrics = new GatewayMetrics(
+    monitoringStore,
+    semaphore,
+    monitoringPersistence,
+  );
 
   app.setErrorHandler((error, request, reply) => {
     app.log.warn({ err: error }, 'Request rejected');
@@ -205,10 +217,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
     if (!request.url.startsWith('/rpc/')) {
       return;
     }
-    const duration = reply.elapsedTime;
-    httpRequestCount++;
-    httpRequestDurationTotalMs += duration;
-    httpRequestDurationMaxMs = Math.max(httpRequestDurationMaxMs, duration);
+    gatewayMetrics.recordRpcHttpResponse(reply.elapsedTime);
   });
   app.addContentTypeParser(
     'application/json',
@@ -216,43 +225,15 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
     (_request, body, done) => done(null, body),
   );
 
-  const metrics = () => {
-    const utilization = performance.eventLoopUtilization(eventLoopStart);
-    return {
-      eventLoop: {
-        utilization: utilization.utilization,
-        delayMeanMs: eventLoopDelay.count ? eventLoopDelay.mean / 1e6 : null,
-        delayMaxMs: eventLoopDelay.count ? eventLoopDelay.max / 1e6 : null,
-        delayP99Ms: eventLoopDelay.count
-          ? eventLoopDelay.percentile(99) / 1e6
-          : null,
-        delaySamples: eventLoopDelay.count,
-      },
-      rpcHttpRequests: {
-        count: httpRequestCount,
-        averageDurationMs: httpRequestCount
-          ? httpRequestDurationTotalMs / httpRequestCount
-          : null,
-        maxDurationMs: httpRequestCount ? httpRequestDurationMaxMs : null,
-      },
-      monitoring: {
-        queued: 0,
-        ...monitoringStore.metrics(),
-        ...monitoringPersistence?.metrics(),
-        capacity: MONITORING_LIMITS.records,
-        storage: 'in-memory',
-      },
-      upstream: semaphore.metrics(),
-    };
-  };
+  const metrics = () => gatewayMetrics.snapshot();
 
   registerManagementRoutes({
     app,
     config,
-    repository,
+    listenerConfiguration,
     listeners,
     blockchainHandlers,
-    semaphore,
+    verification,
     monitoringStore,
     monitoringQueries,
     clearMonitoring: () =>
@@ -263,9 +244,11 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
     app,
     config,
     listeners,
-    blockchainHandlers,
-    semaphore,
-    monitoringStore,
+    processor: new RpcEntryProcessor(
+      app.log,
+      new RpcRequestVerifier(blockchainHandlers, verification),
+      monitoringStore,
+    ),
   });
 
   if (config.developerMode) {
@@ -275,6 +258,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
       listeners,
       blockchainHandlers,
       semaphore,
+      verification,
     });
   }
 
@@ -298,7 +282,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   }
 
   app.addHook('onClose', async () => {
-    eventLoopDelay.disable();
+    gatewayMetrics.close();
     monitoringPersistence?.close();
     if (!options.monitoringDatabase) {
       monitoringDatabase?.close();

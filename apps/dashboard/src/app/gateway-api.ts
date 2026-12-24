@@ -10,7 +10,13 @@ import type {
   VerificationHistoryPage,
   DiagnosticStatus,
   PerformanceAggregate,
+  RpcListener,
 } from '@quorum-gate/shared-types';
+
+export interface ListenerConfigurationSnapshot {
+  revision: string;
+  configuration: { version: number; listeners: RpcListener[] };
+}
 
 @Injectable({ providedIn: 'root' })
 export class GatewayApi {
@@ -25,6 +31,20 @@ export class GatewayApi {
     return this.http.get<ListenerSummary[]>('/api/listeners', {
       headers: this.headers,
     });
+  }
+
+  listenerConfiguration() {
+    return this.http.get<ListenerConfigurationSnapshot>('/api/listener-config', {
+      headers: this.headers,
+    });
+  }
+
+  saveListenerConfiguration(revision: string, text: string) {
+    return this.http.put<ListenerConfigurationSnapshot>(
+      '/api/listener-config',
+      { revision, text },
+      { headers: this.headers },
+    );
   }
 
   developerPlaygroundStatus() {

@@ -39,6 +39,7 @@ describe('routed dashboard', () => {
   let api: {
     token: string;
     listeners: jest.Mock;
+    listenerConfiguration: jest.Mock;
     blockchains: jest.Mock;
     health: jest.Mock;
     monitoring: jest.Mock;
@@ -62,6 +63,9 @@ describe('routed dashboard', () => {
     api = {
       token: '',
       listeners: jest.fn(() => of([listener('one'), listener('two')])),
+      listenerConfiguration: jest.fn(() =>
+        of({ revision: 'revision', configuration: { version: 2, listeners: [] } }),
+      ),
       blockchains: jest.fn(() => of([{ id: 'bsc', name: 'BSC', methods: [] }])),
       health: jest.fn(() => of([])),
       monitoring: jest.fn(() =>
@@ -350,6 +354,9 @@ describe('routed dashboard', () => {
   it('uses the tab session only after connecting and restores it on startup', fakeAsync(() => {
     const element = start('/');
     expect(element.textContent).toContain('Management API connection');
+    expect(element.querySelector('.connect-panel')?.textContent).toContain(
+      'field in the sidebar (at the bottom on desktop), then select',
+    );
     expect(api.listeners).not.toHaveBeenCalled();
     const token = element.querySelector<HTMLInputElement>('#api-token');
     expect(token).not.toBeNull();
@@ -425,9 +432,13 @@ describe('routed dashboard', () => {
     const links = navigation?.querySelectorAll<HTMLAnchorElement>('a');
     expect(links?.[0].textContent).toContain('RPC listeners');
     expect(links?.[0].getAttribute('aria-current')).toBe('page');
-    expect(links).toHaveLength(1);
+    expect(links).toHaveLength(2);
+    expect(links?.[1].textContent).toContain('Config');
     navigate('/listeners/one');
     expect(links?.[0].classList.contains('section-active')).toBe(true);
+    navigate('/config');
+    expect(links?.[1].getAttribute('aria-current')).toBe('page');
+    expect(element.querySelector('#listener-config')).not.toBeNull();
     harness.fixture.destroy();
   }));
 

@@ -2354,6 +2354,94 @@ describe('QuorumGate gateway', () => {
     expect(exported.body).toContain('"authenticationConfigured":true');
   });
 
+  it('edits the complete unredacted listener configuration atomically with stale-write protection', async () => {
+    const authenticatedEndpoint = {
+      ...endpoint('a', 'https://a.example'),
+      authentication: { type: 'basic', username: 'name', password: 'pass' },
+    };
+    await saveListener(activeListener('config', [authenticatedEndpoint]));
+    expect((await app.inject('/api/listener-config')).statusCode).toBe(401);
+    const read = await app.inject({ url: '/api/listener-config', headers: managementHeaders });
+    expect(read.headers['cache-control']).toBe('no-store');
+    const snapshot = read.json();
+    expect(snapshot.configuration.listeners[0].endpoints[0].authentication)
+      .toEqual({ type: 'basic', username: 'name', password: 'pass' });
+    const put = (text: string, revision = snapshot.revision) => app.inject({
+      method: 'PUT', url: '/api/listener-config', headers: managementHeaders,
+      payload: { revision, text },
+    });
+    const invalid = structuredClone(snapshot.configuration);
+    invalid.listeners[0].endpoints = 'not an array';
+    expect((await put(JSON.stringify(invalid))).statusCode).toBe(400);
+    expect((await put('{"version":2,"version":2,"listeners":[]}')).statusCode).toBe(400);
+    const badQuorum = structuredClone(snapshot.configuration);
+    badQuorum.listeners[0].quorum = 2;
+    expect((await put(JSON.stringify(badQuorum))).statusCode).toBe(400);
+    const unknownField = structuredClone(snapshot.configuration);
+    unknownField.listeners[0].endpoints[0].unexpected = true;
+    expect((await put(JSON.stringify(unknownField))).statusCode).toBe(400);
+    expect(repository.listListeners()[0].name).toBe('config');
+    const updated = structuredClone(snapshot.configuration);
+    updated.listeners[0].name = 'Updated';
+    updated.listeners[0].endpoints[0].authentication.password = 'new-password';
+    const saved = await put(JSON.stringify(updated));
+    expect(saved.statusCode).toBe(200);
+    expect(saved.headers['cache-control']).toBe('no-store');
+    expect(repository.listListeners()[0]).toMatchObject({
+      name: 'Updated',
+      endpoints: [{ authentication: { type: 'basic', username: 'name', password: 'new-password' } }],
+    });
+    expect((await put(JSON.stringify(snapshot.configuration))).statusCode).toBe(409);
+    expect(repository.listListeners()[0].name).toBe('Updated');
+    expect((await put(JSON.stringify({ version: 2, listeners: [] }), saved.json().revision)).statusCode).toBe(200);
+    expect(repository.listListeners()).toEqual([]);
+  });
+
+  it('allows unchanged migrated invalid listeners while editing other configuration', async () => {
+    repository.saveListeners([{
+      ...activeListener('legacy-config', [
+        endpoint('a', 'https://a.example'),
+        endpoint('b', 'https://b.example'),
+      ]),
+      quorum: 1,
+      blockchain: 'bsc',
+    }]);
+    const migratedApp = createApp({
+      repository,
+      config: {
+        logLevel: 'silent',
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    try {
+      const read = await migratedApp.inject({ url: '/api/listener-config', headers: managementHeaders });
+      const snapshot = read.json();
+      const listener = snapshot.configuration.listeners[0];
+      snapshot.configuration.listeners[0] = {
+        endpoints: listener.endpoints,
+        ...listener,
+      };
+      snapshot.configuration.listeners.push({
+        ...activeListener('new-config', [endpoint('c', 'https://c.example')]),
+      });
+      const saved = await migratedApp.inject({
+        method: 'PUT',
+        url: '/api/listener-config',
+        headers: managementHeaders,
+        payload: { revision: snapshot.revision, text: JSON.stringify(snapshot.configuration) },
+      });
+      if (saved.statusCode !== 200) {
+        throw new Error(saved.body);
+      }
+      expect(repository.listListeners()).toHaveLength(2);
+    } finally {
+      await migratedApp.close();
+    }
+  });
+
   describe('early termination accounting', () => {
     const reply = (result: string) => ({
       body: `{"jsonrpc":"2.0","id":11,"result":"${result}"}`,

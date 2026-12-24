@@ -4,33 +4,21 @@ import { parseTree } from 'jsonc-parser';
 import type { FastifyInstance } from 'fastify';
 
 import { parseStrictJson } from '@quorum-gate/core';
-import type { BlockchainHandlerRegistry } from '@quorum-gate/blockchain';
 import type { RpcListener } from '@quorum-gate/shared-types';
 
 import type { GatewayConfig } from './config';
-import type { UpstreamSemaphore } from './upstream-semaphore';
-import { processRpcEntry } from './rpc-entry';
+import type { RpcEntryProcessor } from './rpc-entry';
 import { jsonRpcError } from './errors';
-import type { MonitoringStoreApi } from './monitoring-store';
 
 export interface RpcRouteContext {
   app: FastifyInstance;
   config: GatewayConfig;
   listeners: Map<string, RpcListener>;
-  blockchainHandlers: BlockchainHandlerRegistry;
-  semaphore: UpstreamSemaphore;
-  monitoringStore: MonitoringStoreApi;
+  processor: RpcEntryProcessor;
 }
 
 export function registerRpcRoute(ctx: RpcRouteContext): void {
-  const {
-    app,
-    config,
-    listeners,
-    blockchainHandlers,
-    semaphore,
-    monitoringStore,
-  } = ctx;
+  const { app, config, listeners, processor } = ctx;
   app.post<{ Params: { listenerSlug: string } }>(
     '/rpc/:listenerSlug',
     async (request, reply) => {
@@ -57,14 +45,9 @@ export function registerRpcRoute(ctx: RpcRouteContext): void {
         isBatch: boolean,
         parseError = false,
       ): Promise<string | undefined> =>
-        processRpcEntry({
-          app,
-          config,
+        processor.process({
           snapshot,
           endpoints,
-          blockchainHandlers,
-          semaphore,
-          monitoringStore,
           entry,
           body,
           isBatch,

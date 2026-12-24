@@ -15,6 +15,9 @@
       >
         <svg lucideServer aria-hidden="true"></svg> RPC listeners
       </a>
+      <a routerLink="/config" routerLinkActive="active" ariaCurrentWhenActive="page">
+        <svg lucideSettings2 aria-hidden="true"></svg> Config
+      </a>
       @if (developerMode()) {
       <span class="nav-heading">Developer</span>
       <a
@@ -46,9 +49,14 @@
       <section class="panel connect-panel">
         <h2>Management API connection</h2>
         <p>
-          Set <code>managementApi.bearerToken</code> in
-          <code>quorumgate.json</code> or provide
-          <code>QUORUMGATE_API_TOKEN</code> when starting the gateway.
+          Enter your management API token in the <strong>Management API token</strong>
+          field in the sidebar (at the bottom on desktop), then select
+          <strong>Connect</strong>.
+        </p>
+        <p>
+          The token must match <code>managementApi.bearerToken</code> in
+          <code>quorumgate.json</code> or
+          <code>QUORUMGATE_API_TOKEN</code> provided when starting the gateway.
         </p>
       </section>
       } @else {

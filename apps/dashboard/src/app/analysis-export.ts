@@ -168,6 +168,7 @@ export function buildAnalysisExport(
 
     const outcomes = result.providerOutcomes.map((outcome) => {
       providerIds.add(outcome.providerId);
+      const jsonRpcError = getJsonRpcError(outcome);
       return {
         providerId: outcome.providerId,
         outcome: outcome.status,
@@ -181,9 +182,7 @@ export function buildAnalysisExport(
         ...(outcome.httpStatus !== undefined
           ? { httpStatus: outcome.httpStatus }
           : {}),
-        ...(getJsonRpcError(outcome)
-          ? { jsonRpcError: getJsonRpcError(outcome) }
-          : {}),
+        ...(jsonRpcError ? { jsonRpcError } : {}),
         ...(outcome.transportError
           ? { transportError: outcome.transportError }
           : {}),

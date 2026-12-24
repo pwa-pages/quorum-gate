@@ -1,22 +1,22 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 
 import type { BlockchainHandlerRegistry } from '@quorum-gate/blockchain';
 import type { RpcListener } from '@quorum-gate/shared-types';
+import { parseStrictJson } from '@quorum-gate/core';
 
 import type { GatewayConfig } from './config';
-import type { GatewayRepository } from './repository';
-import type { UpstreamSemaphore } from './upstream-semaphore';
+import type { ListenerConfigurationService } from './listener-config';
 import type { MonitoringStoreApi } from './monitoring-store';
 import type { MonitoringQueries } from './monitoring-queries';
-import { testEndpoint } from './rpc-verification';
+import type { RpcVerificationService } from './rpc-verification';
 import { parseBody, BadRequestError, isRecord, errorMessage } from './errors';
 import {
   listenerForApi,
   normalizeEndpoint,
   normalizeListener,
-  saveListenerSet,
   stripCredentials,
   withPreservedCredentials,
   withPreservedEndpointCredentials,
@@ -26,25 +26,72 @@ import { registerMonitoringRoutes } from './monitoring-routes';
 export interface ManagementRouteContext {
   app: FastifyInstance;
   config: GatewayConfig;
-  repository: GatewayRepository;
+  listenerConfiguration: ListenerConfigurationService;
   listeners: Map<string, RpcListener>;
   blockchainHandlers: BlockchainHandlerRegistry;
-  semaphore: UpstreamSemaphore;
+  verification: RpcVerificationService;
   monitoringStore: MonitoringStoreApi;
   monitoringQueries?: MonitoringQueries;
   clearMonitoring: () => number;
   metrics: () => Record<string, unknown>;
 }
 
+function assertConfigurationKeys(
+  value: Record<string, unknown>,
+  allowed: string[],
+  label: string,
+): void {
+  const unknown = Object.keys(value).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) {
+    throw new BadRequestError(
+      `${label} contains an unsupported field: ${unknown}`,
+    );
+  }
+}
+
 export function registerManagementRoutes(ctx: ManagementRouteContext): void {
   const {
     app,
     config,
-    repository,
+    listenerConfiguration,
     listeners,
     blockchainHandlers,
+    verification,
     monitoringStore,
+    monitoringQueries,
+    clearMonitoring,
+    metrics,
   } = ctx;
+  const saveListenerSet = (
+    reply: FastifyReply,
+    nextListeners: RpcListener[],
+    statusCode = 200,
+  ) => {
+    try {
+      listenerConfiguration.validate(nextListeners);
+    } catch (error) {
+      app.log.warn({ err: error }, 'Listener configuration was rejected');
+      return reply.code(400).send({ error: errorMessage(error) });
+    }
+    listenerConfiguration.save(nextListeners);
+    if (statusCode === 204) {
+      return reply.code(204).send();
+    }
+    return reply
+      .code(statusCode)
+      .send(
+        nextListeners.map((listener) =>
+          listenerForApi(listener, monitoringStore),
+        ),
+      );
+  };
+  const configurationSnapshot = () => {
+    const configuration = { version: 2, listeners: [...listeners.values()] };
+    const revision = createHash('sha256')
+      .update(JSON.stringify(configuration))
+      .digest('hex');
+    return { configuration, revision };
+  };
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.addHook('onRequest', async (request, reply) => {
     if (!request.url.startsWith('/api/') || request.url === '/api/health') {
@@ -75,8 +122,119 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
     })),
   );
 
-  app.get('/api/metrics', async () => ctx.metrics());
-  registerMonitoringRoutes(ctx);
+  app.get('/api/metrics', async () => metrics());
+  app.get('/api/listener-config', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return configurationSnapshot();
+  });
+  app.put('/api/listener-config', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const body = parseBody(request);
+    if (
+      !isRecord(body) ||
+      typeof body.revision !== 'string' ||
+      typeof body.text !== 'string'
+    ) {
+      throw new BadRequestError(
+        'Configuration revision and JSON text are required',
+      );
+    }
+    if (body.revision !== configurationSnapshot().revision) {
+      return reply.code(409).send({
+        error: 'Listener configuration changed since it was loaded. Reload before saving.',
+      });
+    }
+    let value: unknown;
+    try {
+      value = parseStrictJson(body.text);
+    } catch (error) {
+      throw new BadRequestError(
+        `Invalid configuration JSON: ${errorMessage(error)}`,
+      );
+    }
+    if (
+      !isRecord(value) ||
+      value.version !== 2 ||
+      !Array.isArray(value.listeners)
+    ) {
+      throw new BadRequestError(
+        'Configuration must contain version 2 and a listeners array',
+      );
+    }
+    assertConfigurationKeys(value, ['version', 'listeners'], 'Configuration');
+    const nextListeners = value.listeners.map((item, index) => {
+      const label = `Listener ${index + 1}`;
+      if (
+        !isRecord(item) ||
+        typeof item.id !== 'string' ||
+        !Array.isArray(item.endpoints)
+      ) {
+        throw new BadRequestError(
+          `${label} must have an ID and endpoints array`,
+        );
+      }
+      assertConfigurationKeys(
+        item,
+        [
+          'id',
+          'slug',
+          'name',
+          'blockchain',
+          'enabled',
+          'quorum',
+          'timeoutMs',
+          'diagnosticResponses',
+          'endpoints',
+        ],
+        label,
+      );
+      for (const endpoint of item.endpoints) {
+        if (!isRecord(endpoint) || typeof endpoint.id !== 'string') {
+          throw new BadRequestError(`${label} endpoint must have an ID`);
+        }
+        assertConfigurationKeys(
+          endpoint,
+          ['id', 'name', 'url', 'enabled', 'authentication'],
+          `${label} endpoint`,
+        );
+        if (endpoint.authentication !== undefined) {
+          if (!isRecord(endpoint.authentication)) {
+            throw new BadRequestError(`${label} endpoint authentication is invalid`);
+          }
+          assertConfigurationKeys(
+            endpoint.authentication,
+            endpoint.authentication.type === 'basic'
+              ? ['type', 'username', 'password']
+              : ['type', 'token'],
+            `${label} endpoint authentication`,
+          );
+        }
+      }
+      const existing = listeners.get(item.id);
+      if (
+        existing &&
+        isDeepStrictEqual(item, parseStrictJson(JSON.stringify(existing)))
+      ) {
+        return existing;
+      }
+      try {
+        return normalizeListener(item, true, true, false, blockchainHandlers);
+      } catch (error) {
+        throw new BadRequestError(`${label}: ${errorMessage(error)}`);
+      }
+    });
+    listenerConfiguration.validate(nextListeners);
+    listenerConfiguration.save(nextListeners);
+    return configurationSnapshot();
+  });
+  registerMonitoringRoutes({
+    app,
+    listeners,
+    monitoringStore,
+    monitoringQueries,
+    clearMonitoring,
+    metrics,
+  });
 
   app.get('/api/listeners', async () =>
     [...listeners.values()].map((listener) =>
@@ -90,6 +248,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
       if (!listener) {
         return reply.code(404).send({ error: 'Listener not found' });
       }
+
       return listenerForApi(listener, monitoringStore);
     },
   );
@@ -109,15 +268,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
     if (listeners.has(listener.id)) {
       return reply.code(409).send({ error: 'Listener ID already exists' });
     }
-    return saveListenerSet(
-      app,
-      reply,
-      repository,
-      listeners,
-      [...listeners.values(), listener],
-      blockchainHandlers,
-      monitoringStore,
-    );
+    return saveListenerSet(reply, [...listeners.values(), listener]);
   });
   app.put<{ Params: { id: string } }>(
     '/api/listeners/:id',
@@ -145,15 +296,10 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         return reply.code(400).send({ error: 'Listener ID cannot be changed' });
       }
       return saveListenerSet(
-        app,
         reply,
-        repository,
-        listeners,
         [...listeners.values()].map((item) =>
           item.id === listener.id ? listener : item,
         ),
-        blockchainHandlers,
-        monitoringStore,
       );
     },
   );
@@ -164,13 +310,8 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         return reply.code(404).send({ error: 'Listener not found' });
       }
       return saveListenerSet(
-        app,
         reply,
-        repository,
-        listeners,
         [...listeners.values()].filter((item) => item.id !== request.params.id),
-        blockchainHandlers,
-        monitoringStore,
         204,
       );
     },
@@ -189,15 +330,10 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
       }
       const next = { ...current, enabled: body['enabled'] };
       return saveListenerSet(
-        app,
         reply,
-        repository,
-        listeners,
         [...listeners.values()].map((item) =>
           item.id === next.id ? next : item,
         ),
-        blockchainHandlers,
-        monitoringStore,
       );
     },
   );
@@ -216,15 +352,10 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
       }
       const next = { ...current, endpoints: [...current.endpoints, endpoint] };
       return saveListenerSet(
-        app,
         reply,
-        repository,
-        listeners,
         [...listeners.values()].map((item) =>
           item.id === next.id ? next : item,
         ),
-        blockchainHandlers,
-        monitoringStore,
       );
     },
   );
@@ -251,15 +382,10 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         ),
       };
       return saveListenerSet(
-        app,
         reply,
-        repository,
-        listeners,
         [...listeners.values()].map((item) =>
           item.id === next.id ? next : item,
         ),
-        blockchainHandlers,
-        monitoringStore,
       );
     },
   );
@@ -280,15 +406,10 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         return reply.code(404).send({ error: 'Endpoint not found' });
       }
       return saveListenerSet(
-        app,
         reply,
-        repository,
-        listeners,
         [...listeners.values()].map((item) =>
           item.id === next.id ? next : item,
         ),
-        blockchainHandlers,
-        monitoringStore,
       );
     },
   );
@@ -311,7 +432,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
           .code(503)
           .send({ error: 'Blockchain handler unavailable' });
       }
-      const result = await testEndpoint(endpoint, config, handler);
+      const result = await verification.testEndpoint(endpoint, handler);
       return result;
     },
   );
@@ -387,14 +508,6 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         );
       }
     });
-    return saveListenerSet(
-      app,
-      reply,
-      repository,
-      listeners,
-      imported,
-      blockchainHandlers,
-      monitoringStore,
-    );
+    return saveListenerSet(reply, imported);
   });
 }

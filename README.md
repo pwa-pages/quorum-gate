@@ -120,6 +120,12 @@ creates one, `/listeners/:id` manages it, and `/listeners/:id/edit` and
 `/listeners/:id/history` open its editor and request history. Endpoint
 editors are under `/listeners/:id/endpoints/`. These routes support direct links
 and browser navigation.
+The **Config** menu opens `/config`, a JSON editor for the complete listener
+configuration. It displays endpoint usernames, passwords, and bearer tokens in
+plain text; restrict access to the management dashboard accordingly. Saving
+validates and atomically replaces the whole listener set, including deletions.
+If another change occurred since loading, reload before saving; reloading
+discards unsaved edits. Use HTTPS when accessing the dashboard over a network.
 The listener list, listener health, and request history refresh every
 eight seconds while their respective pages are open.
 
@@ -137,6 +143,8 @@ The management API lives under `/api` and requires
 - `POST /api/listeners/:id/endpoints/:endpointId/test`
 - `GET /api/listeners/:id/health` and `/monitoring`
 - `GET|POST /api/listeners/export` and `/import`
+- `GET|PUT /api/listener-config` for the dashboard's unredacted JSON editor
+  (responses are marked `Cache-Control: no-store`)
 
 Listener PUTs and import operations replace listener and endpoint
 configuration atomically. Disabled listeners can be saved incomplete. An

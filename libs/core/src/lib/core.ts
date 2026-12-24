@@ -66,7 +66,9 @@ function validateNode(node: JsonNode, text: string): void {
     return;
   }
 
-  for (const child of node.children ?? []) {validateNode(child, text);}
+  for (const child of node.children ?? []) {
+    validateNode(child, text);
+  }
 }
 
 function isExactSafeInteger(token: string): boolean {
@@ -76,9 +78,13 @@ function isExactSafeInteger(token: string): boolean {
     .split('e');
   const [whole, fraction = ''] = mantissa.split('.');
   let digits = (whole + fraction).replace(/^0+/, '');
-  if (!digits) {return true;}
+  if (!digits) {
+    return true;
+  }
   const trailingZeros = digits.match(/0+$/)?.[0].length ?? 0;
-  if (trailingZeros) {digits = digits.slice(0, -trailingZeros);}
+  if (trailingZeros) {
+    digits = digits.slice(0, -trailingZeros);
+  }
   const power = Number(exponent) - fraction.length + trailingZeros;
   if (!Number.isSafeInteger(power) || power < 0 || digits.length + power > 16)
     {return false;}

@@ -1,0 +1,43 @@
+@if (error()) {
+<div class="notice error" role="alert">{{ error() }}</div>
+} @if (saved()) {
+<div class="notice" role="status">Listener configuration saved.</div>
+}
+<section class="panel">
+  <h2>Listener config</h2>
+  <p class="hint">
+    This JSON contains all listeners, including unredacted credentials. Keep it
+    private. Saving replaces the entire listener configuration; removed entries
+    will be deleted. Reloading discards unsaved edits.
+  </p>
+  @if (ready()) {
+  <label for="listener-config">Listener configuration JSON</label>
+  <textarea
+    id="listener-config"
+    rows="28"
+    spellcheck="false"
+    autocomplete="off"
+    [formControl]="text"
+    [readOnly]="busy()"
+  ></textarea>
+  <div class="form-actions">
+    <button class="button" type="button" [disabled]="busy()" (click)="save()">
+      Save config
+    </button>
+    <button
+      class="button secondary"
+      type="button"
+      [disabled]="busy()"
+      (click)="refresh()"
+    >
+      Reload config
+    </button>
+  </div>
+  } @else if (busy()) {
+  <p>Loading listener configuration…</p>
+  } @else {
+  <button class="button secondary" type="button" (click)="refresh()">
+    Retry
+  </button>
+  }
+</section>

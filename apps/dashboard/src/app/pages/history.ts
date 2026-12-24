@@ -384,17 +384,12 @@ export class History extends PageState {
   protected showDetails(record: VerificationRecord): void {
     this.historyScrollTop = this.document.defaultView?.scrollY ?? 0;
     this.selectedRecord.set(record);
-    this.loadDiagnostics(
-      record.listenerId,
-      record.id,
-      () => this.selectedRecord()?.id === record.id,
-    );
+    this.loadDiagnostics(record.listenerId, record.id);
   }
-  private loadDiagnostics(
-    listenerId: string,
-    recordId: number,
-    isSelectionCurrent: () => boolean,
-  ): void {
+  private isSelectedRecord(recordId: number): boolean {
+    return this.selectedRecord()?.id === recordId;
+  }
+  private loadDiagnostics(listenerId: string, recordId: number): void {
     this.diagnostics.set(null);
     this.diagnosticsError.set('');
     this.diagnosticsStatus.set('missing');
@@ -406,7 +401,7 @@ export class History extends PageState {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ diagnostics, status }) => {
-          if (!this.isCurrent(context) || !isSelectionCurrent()) {
+          if (!this.isCurrent(context) || !this.isSelectedRecord(recordId)) {
             return;
           }
           this.diagnostics.set(diagnostics);
@@ -416,7 +411,7 @@ export class History extends PageState {
           this.diagnosticsLoading.set(false);
         },
         error: (error: unknown) => {
-          if (!this.isCurrent(context) || !isSelectionCurrent()) {
+          if (!this.isCurrent(context) || !this.isSelectedRecord(recordId)) {
             return;
           }
           this.diagnosticsError.set(errorMessage(error));
