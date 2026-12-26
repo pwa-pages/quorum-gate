@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import * as ipaddr from 'ipaddr.js';
-import { Pool } from 'undici';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import type { UpstreamEndpoint } from '@quorum-gate/shared-types';
 
 export interface UpstreamResult {
@@ -15,11 +15,7 @@ export class UpstreamHttpError extends Error {
     readonly statusCode: number,
     readonly body: string,
   ) {
-    super(
-      statusCode >= 300 && statusCode < 400
-        ? `Upstream returned HTTP ${statusCode}; redirects are not supported. Configure the final RPC endpoint URL.`
-        : `Upstream returned HTTP ${statusCode}`,
-    );
+    super(`Upstream returned HTTP ${statusCode}`);
   }
 }
 
@@ -35,8 +31,7 @@ export function validateEndpointUrl(value: string): URL {
     !url.hostname ||
     url.username ||
     url.password ||
-    url.href.includes('#') ||
-    hasAuthorityCredentials(value)
+    url.hash
   ) {
     throw new Error(
       'Endpoint URL must be HTTP(S), without credentials or a fragment',
@@ -45,114 +40,43 @@ export function validateEndpointUrl(value: string): URL {
   return url;
 }
 
-function hasAuthorityCredentials(value: string): boolean {
-  return /^(?:[a-z][a-z\d+.-]*:)?[/\\]{2,}[^/?#\\]*@/i.test(
-    value.trim().replace(/[\t\r\n]/g, ''),
-  );
-}
-
-interface UpstreamOptions {
-  timeoutMs: number;
-  maxResponseBytes: number;
-  allowPrivate: boolean;
-  signal?: AbortSignal;
-  onStatus?: (statusCode: number) => void;
-}
-
 export async function postUpstream(
   endpoint: UpstreamEndpoint,
   body: string,
-  options: UpstreamOptions,
+  options: {
+    timeoutMs: number;
+    maxResponseBytes: number;
+    allowPrivate: boolean;
+    signal?: AbortSignal;
+    onStatus?: (statusCode: number) => void;
+  },
 ): Promise<UpstreamResult> {
   const start = performance.now();
-  const deadline = new AbortController();
-  const timer = setTimeout(
-    () => deadline.abort(new Error('Upstream request timed out')),
-    options.timeoutMs,
-  );
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, deadline.signal])
-    : deadline.signal;
-  const checkDeadline = () => {
-    signal.throwIfAborted();
-    if (performance.now() - start >= options.timeoutMs) {
-      throw new Error('Upstream request timed out');
-    }
-  };
-  let pool: Pool | undefined;
-  try {
-    checkDeadline();
-    const url = validateEndpointUrl(endpoint.url);
-    const addresses = await raceWithAbort(
-      resolvedPublicAddresses(url.hostname, options.allowPrivate),
-      signal,
-    );
-    checkDeadline();
-    const selected = addresses[0];
-    pool = new Pool(url.origin, {
-      connections: 1,
-      allowH2: false,
-      connect: {
-        autoSelectFamily: false,
-        timeout: 0,
-        lookup: (_hostname, lookupOptions, callback) => {
-          if (lookupOptions.all) {
-            callback(null, [selected]);
-          } else {
-            callback(null, selected.address, selected.family);
-          }
-        },
-      },
-    });
-    const auth = authorizationHeader(endpoint);
-    const response = await pool.request({
-      path: `${url.pathname}${url.search}`,
-      method: 'POST',
-      idempotent: false,
-      headers: {
-        'content-type': 'application/json',
-        'content-length': Buffer.byteLength(body).toString(),
-        ...(auth ? { authorization: auth } : {}),
-      },
-      body,
-      signal,
-      headersTimeout: 0,
-      bodyTimeout: 0,
-    });
-    try {
-      options.onStatus?.(response.statusCode);
-      const chunks: Buffer[] = [];
-      let totalBytes = 0;
-      for await (const chunk of response.body) {
-        checkDeadline();
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        totalBytes += buffer.length;
-        if (totalBytes > options.maxResponseBytes) {
-          throw new Error('Upstream response exceeds size limit');
-        }
-        chunks.push(buffer);
+  let url = validateEndpointUrl(endpoint.url);
+  let auth = authorizationHeader(endpoint);
+  for (let redirects = 0; ; redirects++) {
+    options.signal?.throwIfAborted();
+    const response = await requestOnce(url, body, auth, options);
+    if (response.statusCode >= 300 && response.statusCode < 400) {
+      if (redirects >= 3 || !response.location) {
+        throw new Error('Upstream redirect limit exceeded or location missing');
       }
-      checkDeadline();
-      const responseBody = Buffer.concat(chunks).toString('utf8');
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw new UpstreamHttpError(response.statusCode, responseBody);
+      const next = new URL(response.location, url);
+      validateEndpointUrl(next.href);
+      if (next.origin !== url.origin) {
+        auth = undefined;
       }
-      return {
-        body: responseBody,
-        latencyMs: performance.now() - start,
-        statusCode: response.statusCode,
-      };
-    } finally {
-      response.body.destroy();
+      url = next;
+      continue;
     }
-  } catch (error) {
-    if (signal.aborted) {
-      throw signal.reason;
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw new UpstreamHttpError(response.statusCode, response.body);
     }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    await pool?.destroy();
+    return {
+      body: response.body,
+      latencyMs: performance.now() - start,
+      statusCode: response.statusCode,
+    };
   }
 }
 
@@ -174,16 +98,109 @@ function authorizationHeader(endpoint: UpstreamEndpoint): string | undefined {
   throw new Error('Endpoint authentication credentials are incomplete');
 }
 
+interface ResponseData {
+  statusCode: number;
+  location?: string;
+  body: string;
+}
+
+async function requestOnce(
+  url: URL,
+  body: string,
+  authorization: string | undefined,
+  options: {
+    timeoutMs: number;
+    maxResponseBytes: number;
+    allowPrivate: boolean;
+    signal?: AbortSignal;
+    onStatus?: (statusCode: number) => void;
+  },
+): Promise<ResponseData> {
+  const resolution = resolvedPublicAddresses(
+    url.hostname,
+    options.allowPrivate,
+  );
+  const addresses = options.signal
+    ? await raceWithAbort(resolution, options.signal)
+    : await resolution;
+  options.signal?.throwIfAborted();
+  const selectedAddress = addresses[0];
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          ...(authorization ? { authorization } : {}),
+        },
+        lookup: (_hostname, lookupOptions, callback) => {
+          if (lookupOptions?.all) {
+            callback(null, [selectedAddress]);
+          } else {
+            callback(null, selectedAddress.address, selectedAddress.family);
+          }
+        },
+        signal: options.signal,
+      },
+      (response) => {
+        const statusCode = response.statusCode ?? 0;
+        options.onStatus?.(statusCode);
+        if (statusCode >= 300 && statusCode < 400) {
+          response.resume();
+          resolve({
+            statusCode,
+            location: response.headers.location,
+            body: '',
+          });
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        response.on('data', (chunk: Buffer | string) => {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buffer.length;
+          if (totalBytes > options.maxResponseBytes) {
+            request.destroy(new Error('Upstream response exceeds size limit'));
+            return;
+          }
+          chunks.push(buffer);
+        });
+        response.on('end', () =>
+          resolve({
+            statusCode,
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
+        );
+        response.on('error', reject);
+      },
+    );
+    request.setTimeout(options.timeoutMs, () =>
+      request.destroy(new Error('Upstream request timed out')),
+    );
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+
 function raceWithAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ?? new Error('Upstream request aborted'),
+    );
+  }
   return new Promise<T>((resolve, reject) => {
     const cleanup = () => signal.removeEventListener('abort', onAbort);
     const onAbort = () => {
       cleanup();
-      reject(signal.reason);
+      reject(signal.reason ?? new Error('Upstream request aborted'));
     };
+    signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => {
         cleanup();
@@ -194,11 +211,6 @@ function raceWithAbort<T>(
         reject(error);
       },
     );
-    if (signal.aborted) {
-      onAbort();
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
   });
 }
 
@@ -207,20 +219,15 @@ async function resolvedPublicAddresses(
   allowPrivate: boolean,
 ): Promise<Array<{ address: string; family: number }>> {
   const host = hostname.replace(/^\[|\]$/g, '');
-  const family = isIP(host);
-  const addresses = family
-    ? [{ address: host, family }]
+  const addresses = isIP(host)
+    ? [{ address: host, family: isIP(host) }]
     : await lookup(host, { all: true, verbatim: true });
   if (addresses.length === 0) {
     throw new Error('Endpoint host did not resolve');
   }
   if (
-    addresses.some(
-      ({ address, family: resolvedFamily }) =>
-        isIP(address) === 0 ||
-        isIP(address) !== resolvedFamily ||
-        (!allowPrivate && isProhibitedAddress(address)),
-    )
+    !allowPrivate &&
+    addresses.some(({ address }) => isPrivateAddress(address))
   ) {
     throw new Error(
       'Endpoint resolves to a private or reserved network address',
@@ -229,29 +236,78 @@ async function resolvedPublicAddresses(
   return addresses;
 }
 
-const ipv4Blocked = [
-  ipaddr.IPv4.parseCIDR('192.0.0.0/16'),
-  ipaddr.IPv4.parseCIDR('192.88.99.0/24'),
-];
-const ipv6Global = ipaddr.IPv6.parseCIDR('2000::/3');
-const ipv6Blocked = [
-  ipaddr.IPv6.parseCIDR('2001::/23'),
-  ipaddr.IPv6.parseCIDR('2001:db8::/32'),
-  ipaddr.IPv6.parseCIDR('2002::/16'),
-  ipaddr.IPv6.parseCIDR('3fff::/16'),
-];
-
-function isProhibitedAddress(address: string): boolean {
-  const parsed = ipaddr.process(address);
-  if (parsed instanceof ipaddr.IPv4) {
+function isPrivateAddress(address: string): boolean {
+  if (isIP(address) === 4) {
+    const octets = address.split('.').map(Number);
+    const [a, b] = octets;
     return (
-      parsed.range() !== 'unicast' ||
-      ipv4Blocked.some((subnet) => parsed.match(subnet))
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 192 && b === 88 && octets[2] === 99) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && octets[2] === 100) ||
+      (a === 203 && b === 0 && octets[2] === 113) ||
+      a >= 224
     );
   }
+  const normalized = address.toLowerCase();
+  const words = expandIpv6(normalized);
+  if (
+    words &&
+    words.slice(0, 5).every((word) => word === 0) &&
+    words[5] === 0xffff
+  ) {
+    const mappedAddress = `${words[6] >> 8}.${words[6] & 255}.${words[7] >> 8}.${words[7] & 255}`;
+    return isPrivateAddress(mappedAddress);
+  }
   return (
-    parsed.range() !== 'unicast' ||
-    !parsed.match(ipv6Global) ||
-    ipv6Blocked.some((subnet) => parsed.match(subnet))
+    !words ||
+    (words[0] & 0xe000) !== 0x2000 ||
+    (words[0] === 0x2001 && words[1] < 0x0200) ||
+    words[0] === 0x2002 ||
+    words[0] === 0x3fff ||
+    normalized.startsWith('2001:db8:')
   );
+}
+
+function expandIpv6(address: string): number[] | undefined {
+  if (isIP(address) !== 6) {
+    return undefined;
+  }
+  const ipv4Separator = address.lastIndexOf(':');
+  let source = address;
+  if (source.includes('.')) {
+    const ipv4 = source
+      .slice(ipv4Separator + 1)
+      .split('.')
+      .map(Number);
+    if (ipv4.length !== 4) {
+      return undefined;
+    }
+    source = `${source.slice(0, ipv4Separator)}:${
+      ((ipv4[0] << 8) | ipv4[1]).toString(16) +
+      ':' +
+      ((ipv4[2] << 8) | ipv4[3]).toString(16)
+    }`;
+  }
+  const halves = source.split('::');
+  if (halves.length > 2) {
+    return undefined;
+  }
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - left.length - right.length;
+  if (missing < 0 || (halves.length === 1 && missing !== 0)) {
+    return undefined;
+  }
+  const parts = [...left, ...Array(missing).fill('0'), ...right];
+  if (parts.length !== 8) {
+    return undefined;
+  }
+  return parts.map((part) => Number.parseInt(part, 16));
 }

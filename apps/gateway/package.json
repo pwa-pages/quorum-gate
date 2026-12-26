@@ -16,9 +16,7 @@
   "dependencies": {
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.8",
-    "ipaddr.js": "^2.5.0",
-    "jsonc-parser": "^3.3.1",
-    "undici": "^8.14.1"
+    "jsonc-parser": "^3.3.1"
   },
   "repository": {
     "type": "git",

@@ -1586,9 +1586,7 @@ describe('QuorumGate gateway', () => {
         '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["0x1b4",true],"id":11}',
     });
     expect(result.json().error).toBeDefined();
-    // A quorum of three is impossible as soon as two responses disagree;
-    // the remaining response may already have been cancelled.
-    expect(result.json().error.data.groups).toHaveLength(2);
+    expect(result.json().error.data.agreeing).toBe(2);
   });
 
   it('waits for BSC height votes and returns the original selected response', async () => {
