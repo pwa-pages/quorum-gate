@@ -74,6 +74,11 @@ configuration. The gateway derives a separate monitoring database beside it
 by appending `.monitoring.sqlite` (for example,
 `./data/quorumgate.sqlite.monitoring.sqlite`). Configuration and monitoring
 schemas use independent SQLite `user_version` values, both starting at version 1.
+Monitoring schema version 2 adds an outcome index through a transactional
+upgrade that preserves existing history. Creating the index can take time and
+additional disk space on the first startup after upgrading. Older gateway
+versions do not recognize version 2 and can reset the monitoring database on
+downgrade; back it up before reverting.
 
 On the first upgrade from a beta database, the gateway validates saved
 listener configuration and creates a SQLite backup at

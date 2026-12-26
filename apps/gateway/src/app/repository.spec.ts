@@ -58,9 +58,97 @@ describe('SQLite configuration and monitoring databases', () => {
       expect(reopened.listListeners()).toEqual([listener]);
       const monitoringPath = monitoringDatabasePath(path);
       const monitoring = openMonitoringDatabase(monitoringPath);
-      expect(schemaVersion(monitoringPath)).toBe(1);
+      expect(schemaVersion(monitoringPath)).toBe(2);
       monitoring.close();
       reopened.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades version 1 monitoring history without discarding data', () => {
+    const { directory, path } = temporaryDatabasePath();
+    const monitoringPath = monitoringDatabasePath(path);
+    const logger = { warn: jest.fn() };
+    try {
+      const original = openMonitoringDatabase(monitoringPath);
+      original.exec(`
+        DROP INDEX monitoring_event_snapshots_listener_outcome_id;
+        PRAGMA user_version = 1;
+        INSERT INTO monitoring_event_snapshots VALUES
+          (1, 'listener', '2026-01-01T00:00:00.000Z',
+           '{"record":{"success":false}}');
+        INSERT INTO monitoring_failure_diagnostics VALUES
+          (1, 'listener', '2026-01-01T00:00:00.000Z', '{}');
+      `);
+      original.close();
+
+      const upgraded = openMonitoringDatabase(monitoringPath, logger);
+      expect(upgraded.prepare('PRAGMA user_version').get()?.user_version).toBe(
+        2,
+      );
+      expect(
+        upgraded
+          .prepare('SELECT event_json FROM monitoring_event_snapshots')
+          .get()?.event_json,
+      ).toBe('{"record":{"success":false}}');
+      expect(
+        upgraded
+          .prepare(
+            'SELECT diagnostics_json FROM monitoring_failure_diagnostics',
+          )
+          .get()?.diagnostics_json,
+      ).toBe('{}');
+      expect(
+        upgraded
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE name = 'monitoring_event_snapshots_listener_outcome_id'",
+          )
+          .get(),
+      ).toBeDefined();
+      expect(logger.warn).not.toHaveBeenCalled();
+      upgraded.close();
+      const reopened = openMonitoringDatabase(monitoringPath, logger);
+      reopened.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back a failed monitoring index migration without resetting history', () => {
+    const { directory, path } = temporaryDatabasePath();
+    const monitoringPath = monitoringDatabasePath(path);
+    const logger = { warn: jest.fn() };
+    try {
+      const original = openMonitoringDatabase(monitoringPath);
+      original.exec(`
+        DROP INDEX monitoring_event_snapshots_listener_outcome_id;
+        PRAGMA user_version = 1;
+        CREATE TABLE monitoring_event_snapshots_listener_outcome_id (id INTEGER);
+        INSERT INTO monitoring_event_snapshots VALUES
+          (1, 'listener', '2026-01-01T00:00:00.000Z', '{}');
+      `);
+      original.close();
+
+      expect(() => openMonitoringDatabase(monitoringPath, logger)).toThrow();
+      expect(logger.warn).not.toHaveBeenCalled();
+      const unchanged = new DatabaseSync(monitoringPath, { readOnly: true });
+      expect(unchanged.prepare('PRAGMA user_version').get()?.user_version).toBe(
+        1,
+      );
+      expect(
+        unchanged
+          .prepare('SELECT event_json FROM monitoring_event_snapshots')
+          .get()?.event_json,
+      ).toBe('{}');
+      expect(
+        unchanged
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'index' AND name = 'monitoring_event_snapshots_listener_outcome_id'",
+          )
+          .get(),
+      ).toBeUndefined();
+      unchanged.close();
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -182,10 +270,10 @@ describe('SQLite configuration and monitoring databases', () => {
         .run();
       monitoring.close();
       expect(schemaVersion(path)).toBe(1);
-      expect(schemaVersion(monitoringPath)).toBe(1);
+      expect(schemaVersion(monitoringPath)).toBe(2);
 
       const incompatible = new DatabaseSync(monitoringPath);
-      incompatible.exec('PRAGMA user_version = 2');
+      incompatible.exec('PRAGMA user_version = 3');
       incompatible.close();
       const reset = openMonitoringDatabase(monitoringPath, logger);
       expect(
@@ -196,7 +284,7 @@ describe('SQLite configuration and monitoring databases', () => {
       expect(logger.warn).toHaveBeenCalledWith(
         expect.objectContaining({
           databasePath: monitoringPath,
-          schemaVersion: 2,
+          schemaVersion: 3,
         }),
         expect.stringContaining('historical monitoring data will be discarded'),
       );
@@ -208,7 +296,7 @@ describe('SQLite configuration and monitoring databases', () => {
       expect(reopenedRepository.listListeners()).toEqual([listener]);
       reopenedRepository.close();
       expect(schemaVersion(path)).toBe(1);
-      expect(schemaVersion(monitoringPath)).toBe(1);
+      expect(schemaVersion(monitoringPath)).toBe(2);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

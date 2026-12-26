@@ -16,6 +16,7 @@ import {
 } from './performance-rollup-query';
 import { aggregatePerformance } from './performance';
 import { BadRequestError } from './errors';
+import { HISTORY_OUTCOME_SQL } from './monitoring-database';
 
 export function matchesHistoryFilter(
   record: VerificationRecord,
@@ -65,8 +66,7 @@ export class MonitoringQueries {
       .prepare(
         `SELECT event_json AS json FROM monitoring_event_snapshots
          WHERE listener_id = ? AND id < ?
-           AND (? IS NULL OR COALESCE(json_extract(event_json, '$.record.outcome'),
-             CASE WHEN json_extract(event_json, '$.record.success') = 1 THEN 'success' ELSE 'failed' END) = ?)
+           ${filter.outcome ? `AND ${HISTORY_OUTCOME_SQL} = ?` : ''}
            AND (? IS NULL OR json_extract(event_json, '$.record.method') = ?)
            AND (? IS NULL OR timestamp >= ?)
            AND (? IS NULL OR timestamp <= ?)
@@ -75,8 +75,7 @@ export class MonitoringQueries {
       .all(
         listenerId,
         before,
-        filter.outcome ?? null,
-        filter.outcome ?? null,
+        ...(filter.outcome ? [filter.outcome] : []),
         filter.method ?? null,
         filter.method ?? null,
         filter.since ?? null,

@@ -4,7 +4,10 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { ensurePerformanceSchema } from './performance-rollup-schema';
 
-const MONITORING_SCHEMA_VERSION = 1;
+const MONITORING_SCHEMA_VERSION = 2;
+export const HISTORY_OUTCOME_SQL = `COALESCE(json_extract(event_json, '$.record.outcome'),
+  CASE WHEN json_extract(event_json, '$.record.success') = 1 THEN 'success' ELSE 'failed' END)`;
+const HISTORY_OUTCOME_INDEX = 'monitoring_event_snapshots_listener_outcome_id';
 const MONITORING_TABLES = [
   'monitoring_event_snapshots',
   'monitoring_health_snapshots',
@@ -102,6 +105,7 @@ const MONITORING_INDEXES = [
   'monitoring_failure_diagnostics_timestamp',
   'monitoring_event_snapshots_timestamp',
   'monitoring_event_snapshots_listener_id',
+  HISTORY_OUTCOME_INDEX,
   'monitoring_event_snapshots_listener_time',
   'monitoring_event_snapshots_diagnostics_id',
   'monitoring_event_snapshots_diagnostics_time',
@@ -178,6 +182,20 @@ export function initializeMonitoringSchema(db: DatabaseSync): void {
     validateMonitoringSchema(db);
     return;
   }
+  if (version === 1) {
+    validateMonitoringSchema(db, false);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      createHistoryOutcomeIndex(db);
+      db.exec(`PRAGMA user_version = ${MONITORING_SCHEMA_VERSION}`);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    validateMonitoringSchema(db);
+    return;
+  }
   if (version !== 0 || hasUserTables(db)) {
     throw new IncompatibleMonitoringSchemaError(
       `Monitoring database schema version ${version} is incompatible with version ${MONITORING_SCHEMA_VERSION}`,
@@ -224,6 +242,7 @@ export function initializeMonitoringSchema(db: DatabaseSync): void {
         WHERE json_type(event_json, '$.diagnostics') IS NOT NULL;
     `);
     ensurePerformanceSchema(db);
+    createHistoryOutcomeIndex(db);
     db.exec(`PRAGMA user_version = ${MONITORING_SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (error) {
@@ -239,13 +258,23 @@ function openDatabase(databasePath: string): DatabaseSync {
   return db;
 }
 
-function validateMonitoringSchema(db: DatabaseSync): void {
+function createHistoryOutcomeIndex(db: DatabaseSync): void {
+  db.exec(`CREATE INDEX ${HISTORY_OUTCOME_INDEX}
+    ON monitoring_event_snapshots(listener_id, ${HISTORY_OUTCOME_SQL}, id DESC)`);
+}
+
+function validateMonitoringSchema(
+  db: DatabaseSync,
+  requireHistoryOutcomeIndex = true,
+): void {
   const objects = db
     .prepare(`SELECT name FROM sqlite_schema WHERE type IN ('table', 'index')`)
     .all() as Array<{ name: string }>;
   const names = new Set(objects.map(({ name }) => name));
   const missing = [...MONITORING_TABLES, ...MONITORING_INDEXES].filter(
-    (name) => !names.has(name),
+    (name) =>
+      (requireHistoryOutcomeIndex || name !== HISTORY_OUTCOME_INDEX) &&
+      !names.has(name),
   );
   const invalidTables = MONITORING_TABLES.filter((table) => {
     const columns = db
