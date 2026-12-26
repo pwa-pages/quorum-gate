@@ -73,8 +73,7 @@ The configured `databasePath` stores permanent listener and provider
 configuration. The gateway derives a separate monitoring database beside it
 by appending `.monitoring.sqlite` (for example,
 `./data/quorumgate.sqlite.monitoring.sqlite`). Configuration and monitoring
-schemas use independent SQLite `user_version` values, both starting at version
-1.
+schemas use independent SQLite `user_version` values, both starting at version 1.
 
 On the first upgrade from a beta database, the gateway validates saved
 listener configuration and creates a SQLite backup at
@@ -377,9 +376,14 @@ By default, upstream requests to private, loopback, link-local, reserved and
 documentation address ranges are blocked. To permit locally operated nodes,
 an administrator must explicitly set
 `managementApi.allowPrivateUpstreams` to `true`. DNS results are checked and
-the selected validated address is pinned for the connection; each redirect is
-resolved and checked again. Redirects are limited to three hops, and
-credentials are not forwarded across origins.
+the selected validated address is pinned for the connection. QuorumGate does
+not follow HTTP redirects: all 3xx responses are unsuccessful upstream
+responses, so configure the final RPC endpoint URL. The upstream timeout is
+an end-to-end deadline covering DNS and the entire response body; response
+size limits also apply to error responses. Connections are used only within
+the same upstream request and are closed when it finishes. DNS lookups that
+outlive a cancelled request may still finish in the system resolver, but
+cannot be used to initiate a connection.
 
 The bearer token and optional upstream credentials are stored in plaintext in
 the JSON configuration and SQLite database. Restrict filesystem access and
