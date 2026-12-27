@@ -92,6 +92,11 @@ jobs:
         working-directory: dist/apps/dashboard
         run: npm pkg set version="$VERSION"
 
+      - name: Test packaged gateway
+        run: npm run test:gateway-package
+        env:
+          PACKAGE_RUNTIME_DIR: ${{ runner.workspace }}
+
       - name: Pack gateway
         working-directory: dist/apps/gateway
         run: npm pack

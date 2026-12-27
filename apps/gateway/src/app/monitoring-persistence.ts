@@ -27,6 +27,19 @@ interface Logger {
   warn(fields: object, message: string): void;
 }
 
+export class MonitoringTransactionUncertainError extends Error {
+  constructor(operation: string, cause: unknown) {
+    super(`${operation}; transaction outcome is uncertain: ${String(cause)}`);
+    this.name = 'MonitoringTransactionUncertainError';
+  }
+}
+
+export interface MonitoringSnapshot {
+  events: StoredEvent[];
+  health: ProviderHealth[];
+  nextId: number;
+}
+
 export class MonitoringPersistence {
   private readonly pending: PendingEntry[] = [];
   private pendingBytes = 0;
@@ -35,19 +48,26 @@ export class MonitoringPersistence {
   private revision = 0;
   private storageBytes: number | null = null;
   private overBudget = false;
-  private readonly timer: ReturnType<typeof setInterval>;
+  private readonly timer?: ReturnType<typeof setInterval>;
+  private snapshot?: MonitoringSnapshot;
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: InMemoryMonitoringStore,
     private readonly config: GatewayConfig,
     private readonly log: Logger,
+    options: { timer?: boolean; captureSnapshot?: boolean } = {},
   ) {
+    if (options.captureSnapshot) {
+      this.snapshot = { events: [], health: [], nextId: 1 };
+    }
     initializeMonitoringSchema(db);
     this.restore();
     store.setPersistenceSink((entry) => this.enqueue(entry));
-    this.timer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
-    this.timer.unref();
+    if (options.timer !== false) {
+      this.timer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
+      this.timer.unref();
+    }
   }
 
   private restore(): void {
@@ -59,7 +79,11 @@ export class MonitoringPersistence {
       )`,
       )
       .get() as { id: number | null };
-    this.store.setNextId((newest.id ?? 0) + 1);
+    const nextId = (newest.id ?? 0) + 1;
+    if (this.snapshot) {
+      this.snapshot.nextId = nextId;
+    }
+    this.store.setNextId(nextId);
     const rows = this.db
       .prepare(
         `SELECT selected.json, diagnostic.diagnostics_json AS diagnosticsJson FROM (
@@ -81,6 +105,7 @@ export class MonitoringPersistence {
         event.diagnostics = JSON.parse(row.diagnosticsJson);
       }
       this.store.restoreEvent(event);
+      this.snapshot?.events.push(event);
     }
     const health = this.db
       .prepare(
@@ -89,8 +114,19 @@ export class MonitoringPersistence {
       )
       .all(MONITORING_LIMITS.providerHealth) as Array<{ json: string }>;
     for (const row of health.reverse()) {
-      this.store.restoreHealth(JSON.parse(row.json) as ProviderHealth);
+      const state = JSON.parse(row.json) as ProviderHealth;
+      this.store.restoreHealth(state);
+      this.snapshot?.health.push(state);
     }
+  }
+
+  exportSnapshot(): MonitoringSnapshot {
+    if (!this.snapshot) {
+      throw new Error('Monitoring restoration snapshot was not captured');
+    }
+    const snapshot = this.snapshot;
+    this.snapshot = undefined;
+    return snapshot;
   }
 
   private historyCutoff(): string {
@@ -151,6 +187,18 @@ export class MonitoringPersistence {
 
   flush(): boolean {
     try {
+      this.flushBatch(this.pending.map(({ entry }) => entry));
+      this.pending.length = 0;
+      this.pendingBytes = 0;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  flushBatch(entries: readonly MonitoringPersistenceEntry[]): void {
+    let committed = false;
+    try {
       this.db.exec('BEGIN IMMEDIATE');
       try {
         const insert = this.db.prepare(
@@ -162,8 +210,8 @@ export class MonitoringPersistence {
           `INSERT INTO monitoring_failure_diagnostics(id, listener_id, timestamp, diagnostics_json)
            VALUES (?, ?, ?, ?)`,
         );
-        for (const item of this.pending) {
-          const { event } = item.entry;
+        for (const entry of entries) {
+          const { event } = entry;
           const { diagnostics, ...stored } = event;
           const persisted = {
             ...stored,
@@ -187,7 +235,7 @@ export class MonitoringPersistence {
             event.record.timestamp,
             JSON.stringify(persisted),
           );
-          for (const state of item.entry.health) {
+          for (const state of entry.health) {
             health.set(
               JSON.stringify([state.listenerId, state.endpointId]),
               state,
@@ -208,10 +256,10 @@ export class MonitoringPersistence {
             JSON.stringify(state),
           );
         }
-        if (this.config.performanceMonitoringEnabled && this.pending.length) {
+        if (this.config.performanceMonitoringEnabled && entries.length) {
           recordPerformanceSamples(
             this.db,
-            this.pending.map(({ entry }) => entry.event.sample),
+            entries.map((entry) => entry.event.sample),
           );
         }
         const storage = maintainMonitoring(this.db, this.config);
@@ -225,32 +273,45 @@ export class MonitoringPersistence {
           );
         }
         this.db.exec('COMMIT');
+        committed = true;
         this.storageBytes = storage.bytes;
         this.overBudget = storage.overBudget;
       } catch (error) {
-        this.db.exec('ROLLBACK');
+        try {
+          this.db.exec('ROLLBACK');
+        } catch (rollbackError) {
+          throw new MonitoringTransactionUncertainError(
+            'Monitoring flush rollback failed',
+            rollbackError,
+          );
+        }
         throw error;
       }
       if (this.config.performanceMonitoringEnabled) {
-        this.store.markPersisted(
-          this.pending.map(({ entry }) => entry.event.record.id),
+        this.store.markPersisted(entries.map((entry) => entry.event.record.id));
+      }
+      this.revision++;
+    } catch (error) {
+      if (committed) {
+        throw new MonitoringTransactionUncertainError(
+          'Monitoring flush failed after commit',
+          error,
         );
       }
-      this.pending.length = 0;
-      this.pendingBytes = 0;
-      this.revision++;
-      return true;
-    } catch (error) {
       this.failures++;
       this.log.error(
-        { err: error, failures: this.failures, pending: this.pending.length },
+        { err: error, failures: this.failures, pending: entries.length },
         'Monitoring persistence flush failed',
       );
-      return false;
+      throw error;
     }
   }
 
   clear(): number {
+    return this.clearDatabase() + this.store.clear();
+  }
+
+  clearDatabase(): number {
     this.db.exec('BEGIN IMMEDIATE');
     let deleted = 0;
     try {
@@ -277,7 +338,14 @@ export class MonitoringPersistence {
       }
       this.db.exec('COMMIT');
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch (rollbackError) {
+        throw new MonitoringTransactionUncertainError(
+          'Monitoring clear rollback failed',
+          rollbackError,
+        );
+      }
       throw error;
     }
     this.pending.length = 0;
@@ -285,7 +353,7 @@ export class MonitoringPersistence {
     this.revision++;
     this.storageBytes = null;
     this.overBudget = false;
-    return deleted + this.store.clear();
+    return deleted;
   }
 
   metrics(): {

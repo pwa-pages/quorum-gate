@@ -1,7 +1,7 @@
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 
 import { MONITORING_LIMITS, type MonitoringStoreApi } from './monitoring-store';
-import type { MonitoringPersistence } from './monitoring-persistence';
+import type { MonitoringWorkerClient } from './monitoring-worker-client';
 import type { UpstreamSemaphore } from './upstream-semaphore';
 
 export class GatewayMetrics {
@@ -16,7 +16,7 @@ export class GatewayMetrics {
   constructor(
     private readonly monitoringStore: MonitoringStoreApi,
     private readonly semaphore: UpstreamSemaphore,
-    private readonly monitoringPersistence?: MonitoringPersistence,
+    private readonly monitoringPersistence?: MonitoringWorkerClient,
   ) {
     this.eventLoopDelay.enable();
     this.eventLoopStart = performance.eventLoopUtilization();

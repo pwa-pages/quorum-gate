@@ -3,10 +3,27 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GatewayRepository } from './repository';
-import { createApp } from './app';
+import { createApp as createGatewayApp, type CreateAppOptions } from './app';
 import { InMemoryMonitoringStore } from './monitoring-store';
 import type { UpstreamEndpoint } from '@quorum-gate/shared-types';
 import { BSC_PLAYGROUND_METHOD_ALLOWLIST } from '@quorum-gate/blockchain-bsc';
+
+const monitoringWorkerPath = join(
+  __dirname,
+  '../../../../dist/apps/gateway/monitoring-worker.js',
+);
+
+function createApp(options: CreateAppOptions = {}) {
+  return createGatewayApp(
+    options.monitoringStore
+      ? options
+      : {
+          ...options,
+          monitoringWorkerPath:
+            options.monitoringWorkerPath ?? monitoringWorkerPath,
+        },
+  );
+}
 
 type UpstreamReply = (
   request: unknown,
@@ -192,6 +209,7 @@ describe('QuorumGate gateway', () => {
     });
     expect(authorized.statusCode).toBe(200);
     expect(authorized.json().developerMode).toBe(true);
+    expect(authorized.json().gatewayVersion).toMatch(/^\d+\.\d+\.\d+/);
   });
 
   it('uses disabled endpoints for playground discovery and execution only', async () => {
@@ -648,6 +666,193 @@ describe('QuorumGate gateway', () => {
       headers: managementHeaders,
     });
     expect(expired.statusCode).toBe(404);
+  });
+
+    it('isolates production-test RPC monitoring and optionally returns production upstream timings', async () => {
+      await app.close();
+      app = createApp({
+        repository,
+        config: {
+          logLevel: 'silent',
+          developerMode: true,
+          managementApi: {
+            bearerToken: 'test-secret-token-12345678901234567890',
+            allowPrivateUpstreams: true,
+          },
+        },
+      });
+      const url = await startUpstream((value) => ({
+        body: JSON.stringify({ jsonrpc: '2.0', id: (value as { id: string }).id, result: '0x38' }),
+      }));
+      await saveListener(activeListener('benchmark', [endpoint('a', url)]));
+      const payload = {
+        listenerId: 'benchmark',
+        includeUpstreamTimings: true,
+        testCases: [{ id: 'one', request: { jsonrpc: '2.0', id: 'one', method: 'eth_chainId', params: [] } }],
+      };
+      const response = await app.inject({
+        method: 'POST', url: '/api/developer/playground/test-production',
+        headers: managementHeaders, payload,
+      });
+      expect(response.json().results[0]).toMatchObject({
+        status: 'accepted',
+        upstreamTimings: [{ status: 'valid', contacted: true, durationMs: expect.any(Number) }],
+      });
+      expect((await app.inject({ url: '/api/listeners/benchmark/monitoring', headers: managementHeaders })).json().history).toHaveLength(0);
+      expect((await app.inject({ url: '/api/listeners/benchmark/health', headers: managementHeaders })).json()).toEqual([]);
+      const metrics = (await app.inject({ url: '/api/metrics', headers: managementHeaders })).json();
+      expect(metrics.rpcHttpRequests.count).toBe(0);
+      expect(metrics.upstream).toMatchObject({
+        utilization: 0,
+        queueWaitCount: 0,
+        queueCancelled: 0,
+        queueRejected: 0,
+      });
+      const [noTimings] = await Promise.all([
+        app.inject({
+          method: 'POST', url: '/api/developer/playground/test-production',
+          headers: managementHeaders, payload: { ...payload, includeUpstreamTimings: false },
+        }),
+        rpc('benchmark'),
+      ]);
+      expect(noTimings.json().results[0].upstreamTimings).toBeUndefined();
+      expect((await app.inject({ url: '/api/listeners/benchmark/monitoring', headers: managementHeaders })).json().history).toHaveLength(1);
+      expect((await app.inject({ url: '/api/metrics', headers: managementHeaders })).json().rpcHttpRequests.count).toBe(1);
+    });
+
+    it('propagates production-test cancellation to an in-flight upstream', async () => {
+      await app.close();
+      app = createApp({
+        repository,
+        config: {
+          logLevel: 'silent',
+          developerMode: true,
+          managementApi: {
+            bearerToken: 'test-secret-token-12345678901234567890',
+            allowPrivateUpstreams: true,
+          },
+        },
+      });
+      let started: () => void = () => undefined;
+      const upstreamStarted = new Promise<void>((resolve) => { started = resolve; });
+      let closed: () => void = () => undefined;
+      const upstreamClosed = new Promise<void>((resolve) => { closed = resolve; });
+      const url = await startUpstream(
+        () => ({ body: '{"jsonrpc":"2.0","id":1,"result":"0x38"}' }),
+        1000,
+        (event) => {
+          if (event === 'start') { started(); }
+          if (event === 'close') { closed(); }
+        },
+      );
+      await saveListener(activeListener('benchmark-cancel', [endpoint('a', url)]));
+      const pending = app.inject({
+        method: 'POST', url: '/api/developer/playground/test-production',
+        headers: managementHeaders,
+        payload: {
+          listenerId: 'benchmark-cancel', executionId: 'cancel-me', includeUpstreamTimings: true,
+          testCases: [{ id: 'one', request: { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] } }],
+        },
+      });
+      await upstreamStarted;
+      const cancel = await app.inject({
+        method: 'POST', url: '/api/developer/playground/test-production/cancel-me/cancel',
+        headers: managementHeaders, payload: {},
+      });
+      expect(cancel.json()).toEqual({ cancelled: true });
+      const result = await pending;
+      expect(result.json().results[0].status).toBe('cancelled');
+      await expect(Promise.race([
+        upstreamClosed.then(() => 'closed'),
+        new Promise((resolve) => setTimeout(() => resolve('not cancelled'), 500)),
+      ])).resolves.toBe('closed');
+      expect((await app.inject({ url: '/api/listeners/benchmark-cancel/monitoring', headers: managementHeaders })).json().history).toHaveLength(0);
+    });
+  it('cancels the upstream when the production-test HTTP client disconnects', async () => {
+    await app.close();
+    app = createApp({
+      repository,
+      config: {
+        logLevel: 'silent',
+        developerMode: true,
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    let started: () => void = () => undefined;
+    let closed: () => void = () => undefined;
+    const upstreamStarted = new Promise<void>((resolve) => { started = resolve; });
+    const upstreamClosed = new Promise<void>((resolve) => { closed = resolve; });
+    const url = await startUpstream(
+      () => ({ body: '{"jsonrpc":"2.0","id":1,"result":"0x38"}' }),
+      1000,
+      (event) => {
+        if (event === 'start') { started(); }
+        if (event === 'close') { closed(); }
+      },
+    );
+    await saveListener(activeListener('benchmark-disconnect', [endpoint('a', url)]));
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const controller = new AbortController();
+    const pending = fetch(`${address}/api/developer/playground/test-production`, {
+      method: 'POST',
+      headers: managementHeaders,
+      body: JSON.stringify({
+        listenerId: 'benchmark-disconnect',
+        executionId: 'disconnect',
+        testCases: [{ id: 'one', request: { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] } }],
+      }),
+      signal: controller.signal,
+    });
+    const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await upstreamStarted;
+    controller.abort();
+    await cancelled;
+    await expect(Promise.race([
+      upstreamClosed.then(() => 'closed'),
+      new Promise((resolve) => setTimeout(() => resolve('not cancelled'), 500)),
+    ])).resolves.toBe('closed');
+  });
+
+  it('returns cancelled upstream outcomes after an early production consensus', async () => {
+    await app.close();
+    app = createApp({
+      repository,
+      config: {
+        logLevel: 'silent',
+        developerMode: true,
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    const reply = () => ({ body: '{"jsonrpc":"2.0","id":1,"result":"0x38"}' });
+    const urls = await Promise.all([
+      startUpstream(reply), startUpstream(reply), startUpstream(reply, 1000),
+    ]);
+    await saveListener({
+      ...activeListener('benchmark-early', urls.map((url, index) => endpoint(String(index), url))),
+      quorum: 2,
+    });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/developer/playground/test-production',
+      headers: managementHeaders,
+      payload: {
+        listenerId: 'benchmark-early',
+        includeUpstreamTimings: true,
+        testCases: [{ id: 'one', request: { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] } }],
+      },
+    });
+    const result = response.json().results[0];
+    expect(result.status).toBe('accepted');
+    expect(result.consensusStrategy).toEqual(expect.any(String));
+    expect(result.upstreamTimings.map((timing: { status: string }) => timing.status))
+      .toEqual(['valid', 'valid', 'cancelled']);
+    expect((await app.inject({ url: '/api/listeners/benchmark-early/monitoring', headers: managementHeaders })).json().history).toHaveLength(0);
   });
 
   it('reports completed production test cases while the batch is still running', async () => {

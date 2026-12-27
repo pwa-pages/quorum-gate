@@ -28,6 +28,7 @@ interface ProviderCollection {
   strategy: ConsensusStrategy;
   collectAll?: boolean;
   externalSignal?: AbortSignal;
+  trackMetrics?: boolean;
 }
 
 export class RpcVerificationService {
@@ -140,6 +141,7 @@ export class RpcVerificationService {
     strategy,
     collectAll = false,
     externalSignal,
+    trackMetrics = true,
   }: ProviderCollection): Promise<ProviderOutcome[]> {
     const ordered = [...endpoints].sort((a, b) => {
       if (a.id < b.id) {
@@ -163,6 +165,9 @@ export class RpcVerificationService {
       );
     };
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    if (externalSignal?.aborted) {
+      onExternalAbort();
+    }
     let next = 0;
 
     const cancelUnnecessary = (): void => {
@@ -237,6 +242,7 @@ export class RpcVerificationService {
             (duration) => {
               queueDurationMs = duration;
             },
+            trackMetrics,
           );
           if (outcomes[index]) {
             outcomes[index] = {

@@ -117,6 +117,8 @@ export interface ProductionTestResult {
   };
   transportError?: string;
   rawResponse: string;
+  upstreamTimings?: import('./benchmark-statistics').BenchmarkUpstreamTiming[];
+  consensusStrategy?: string;
 }
 
 export interface ProductionSupportSummary {
@@ -173,6 +175,7 @@ export class PlaygroundSession {
       name: string;
       blockchain: string;
       quorum: number;
+      timeoutMs?: number;
       endpoints: Array<{ id: string; name: string; enabled: boolean }>;
     }>
   >([]);

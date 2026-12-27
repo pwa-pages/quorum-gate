@@ -61,6 +61,15 @@ function count(db: DatabaseSync, table: string): number {
   );
 }
 
+function countMonitoringRecords(path: string): number {
+  const db = new DatabaseSync(path);
+  try {
+    return count(db, 'monitoring_event_snapshots');
+  } finally {
+    db.close();
+  }
+}
+
 function bytesWritten(): number | undefined {
   if (!existsSync('/proc/self/io')) {
     return undefined;
@@ -362,7 +371,12 @@ describe('periodic monitoring persistence', () => {
 
   it('flushes pending data on application shutdown', async () => {
     const repository = new GatewayRepository(':memory:');
-    const monitoringDb = new DatabaseSync(':memory:');
+    const monitoringDir = mkdtempSync(join(tmpdir(), 'quorum-monitoring-app-'));
+    const monitoringDatabasePath = join(monitoringDir, 'monitoring.sqlite');
+    const monitoringWorkerPath = join(
+      __dirname,
+      '../../../../dist/apps/gateway/monitoring-worker.js',
+    );
     repository.saveListeners([
       {
         id: 'listener',
@@ -386,7 +400,12 @@ describe('periodic monitoring persistence', () => {
       logLevel: 'silent' as const,
       managementApi: { bearerToken: 'test-token', allowPrivateUpstreams: true },
     };
-    const app = createApp({ repository, monitoringDatabase: monitoringDb, config });
+    const app = createApp({
+      repository,
+      monitoringDatabasePath,
+      monitoringWorkerPath,
+      config,
+    });
     const headers = { authorization: 'Bearer test-token' };
     try {
       await app.ready();
@@ -396,15 +415,20 @@ describe('periodic monitoring persistence', () => {
         url: '/rpc/listener',
         payload: { jsonrpc: '2.0', id: 1, method: 'invalid_method' },
       });
-      expect(count(monitoringDb, 'monitoring_event_snapshots')).toBe(0);
+      expect(countMonitoringRecords(monitoringDatabasePath)).toBe(0);
       const livePerformance = await app.inject({
         url: '/api/listeners/listener/performance?granularity=hourly',
         headers,
       });
       expect(livePerformance.json().overview.requestDuration.count).toBe(1);
       await app.close();
-      expect(count(monitoringDb, 'monitoring_event_snapshots')).toBe(1);
-      const restarted = createApp({ repository, monitoringDatabase: monitoringDb, config });
+      expect(countMonitoringRecords(monitoringDatabasePath)).toBe(1);
+      const restarted = createApp({
+        repository,
+        monitoringDatabasePath,
+        monitoringWorkerPath,
+        config,
+      });
       try {
         const history = await restarted.inject({
           url: '/api/listeners/listener/monitoring',
@@ -439,8 +463,13 @@ describe('periodic monitoring persistence', () => {
       } finally {
         await restarted.close();
       }
-      expect(count(monitoringDb, 'monitoring_event_snapshots')).toBe(0);
-      const afterClear = createApp({ repository, monitoringDatabase: monitoringDb, config });
+      expect(countMonitoringRecords(monitoringDatabasePath)).toBe(0);
+      const afterClear = createApp({
+        repository,
+        monitoringDatabasePath,
+        monitoringWorkerPath,
+        config,
+      });
       try {
         const history = await afterClear.inject({
           url: '/api/listeners/listener/monitoring',
@@ -452,8 +481,8 @@ describe('periodic monitoring persistence', () => {
       }
     } finally {
       await app.close();
-      monitoringDb.close();
       repository.close();
+      rmSync(monitoringDir, { recursive: true, force: true });
     }
   });
 

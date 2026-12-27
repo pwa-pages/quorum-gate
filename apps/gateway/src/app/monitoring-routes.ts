@@ -6,7 +6,7 @@ import type {
 import type { FastifyInstance } from 'fastify';
 
 import { historyStatistics } from './listener-config';
-import type { MonitoringQueries } from './monitoring-queries';
+import type { MonitoringQueryApi } from './monitoring-query-api';
 import type { MonitoringStoreApi } from './monitoring-store';
 import { matchesHistoryFilter } from './monitoring-queries';
 
@@ -14,8 +14,8 @@ interface MonitoringRouteDependencies {
   app: FastifyInstance;
   listeners: Map<string, RpcListener>;
   monitoringStore: MonitoringStoreApi;
-  monitoringQueries?: MonitoringQueries;
-  clearMonitoring: () => number;
+  monitoringQueries?: MonitoringQueryApi;
+  clearMonitoring: () => number | Promise<number>;
   metrics: () => Record<string, unknown>;
 }
 
@@ -25,7 +25,7 @@ export function registerMonitoringRoutes(
   const { app, listeners, monitoringStore } = ctx;
 
   app.delete('/api/monitoring', async () => {
-    const deleted = ctx.clearMonitoring();
+    const deleted = await ctx.clearMonitoring();
     return { deleted };
   });
 
@@ -73,7 +73,12 @@ export function registerMonitoringRoutes(
       return reply.code(400).send({ error: 'since must not be after until' });
     }
     const records = ctx.monitoringQueries
-      ? ctx.monitoringQueries.history(request.params.id, 101, before, filter)
+      ? await ctx.monitoringQueries.history(
+          request.params.id,
+          101,
+          before,
+          filter,
+        )
       : monitoringStore
           .history(request.params.id)
           .filter(
@@ -104,9 +109,9 @@ export function registerMonitoringRoutes(
           .code(400)
           .send({ error: 'before must be a positive integer' });
       }
-      const history =
-        ctx.monitoringQueries?.history(request.params.id, 100, before) ??
-        monitoringStore.history(request.params.id, 100);
+      const history = ctx.monitoringQueries
+        ? await ctx.monitoringQueries.history(request.params.id, 100, before)
+        : monitoringStore.history(request.params.id, 100);
       return {
         history,
         statistics: historyStatistics(history),
@@ -198,7 +203,7 @@ export function registerMonitoringRoutes(
       }
       let result;
       if (ctx.monitoringQueries) {
-        result = ctx.monitoringQueries.diagnostics(request.params.id, id);
+        result = await ctx.monitoringQueries.diagnostics(request.params.id, id);
       } else if (monitoringStore.hasRecord(request.params.id, id)) {
         result = monitoringStore.diagnostics(request.params.id, id);
       }

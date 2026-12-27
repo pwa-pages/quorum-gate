@@ -23,6 +23,7 @@ export interface RpcVerificationRequest {
   parseError: boolean;
   notification: boolean;
   deadline: number;
+  signal?: AbortSignal;
 }
 
 interface VerificationState {
@@ -116,6 +117,7 @@ export class RpcRequestVerifier {
         requestBody: validationBody,
         handler,
         strategy,
+        ...(request.signal ? { externalSignal: request.signal, trackMetrics: false } : {}),
       });
       state.providerOutcomes = providerOutcomes;
 

@@ -65,6 +65,14 @@ transactional migrations; startup refuses a configuration database newer than
 the running gateway. Monitoring history is disposable and its database is
 reset, with an explicit warning, if its schema is incompatible.
 
+Monitoring database work runs in a dedicated worker thread. Events are buffered
+in memory and normally flushed every 30 seconds and on graceful shutdown. If
+the worker exits unexpectedly or stops responding, the gateway logs the error
+and continues serving RPC requests without restarting the worker. Monitoring
+database queries fail until the gateway is restarted; the bounded pending queue
+can eventually drop events. A batch that was not acknowledged may or may not
+have reached the database and is not automatically replayed.
+
 For example, `quorumgate.json` can contain:
 
 ```json

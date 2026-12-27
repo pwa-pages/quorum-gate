@@ -9,6 +9,7 @@ import { createDiagnostics } from './diagnostics';
 import { isRecord, jsonRpcError } from './errors';
 import type { MonitoringStoreApi } from './monitoring-store';
 import { RpcRequestVerifier, type RpcVerificationRequest } from './rpc-request-verifier';
+import { playgroundRpcContext } from './playground-rpc-context';
 
 export interface RpcEntryRequest {
   snapshot: RpcListener;
@@ -47,6 +48,7 @@ export class RpcEntryProcessor {
     deadline,
   }: RpcEntryRequest): Promise<string | undefined> {
     const entryStarted = performance.now();
+    const playground = playgroundRpcContext.getStore();
     const notification = isNotification(entry);
     const request: RpcVerificationRequest = {
       snapshot,
@@ -57,9 +59,11 @@ export class RpcEntryProcessor {
       parseError,
       notification,
       deadline,
+      ...(playground ? { signal: playground.signal } : {}),
     };
     const verification = await this.verifier.verify(request);
     const providerOutcomes = verification.providerOutcomes;
+    playground?.captureOutcomes?.(providerOutcomes, verification.consensusStrategy);
     let gatewayResponse = verification.response;
     let errorCode = verification.errorCode;
 
@@ -87,7 +91,7 @@ export class RpcEntryProcessor {
     }
 
     let diagnostics: VerificationDiagnostics | undefined;
-    if (snapshot.diagnosticResponses !== false && verification.outcome !== 'success') {
+    if (!playground && snapshot.diagnosticResponses !== false && verification.outcome !== 'success') {
       try {
         diagnostics = createDiagnostics(
           providerOutcomes,
@@ -102,27 +106,29 @@ export class RpcEntryProcessor {
       }
     }
 
-    try {
-      this.monitoringStore.record({
-        listenerId: snapshot.id,
-        blockchain: snapshot.blockchain,
-        method: verification.method,
-        consensusStrategy: verification.consensusStrategy,
-        quorum: snapshot.quorum,
-        totalProviders: endpoints.length,
-        agreeingProviders: verification.agreeingProviders,
-        disagreements: verification.disagreements,
-        disagreeingEndpointIds: verification.disagreeingEndpointIds,
-        outcome: verification.outcome,
-        errorCode,
-        durationMs: performance.now() - entryStarted,
-        providers: providerOutcomes,
-        ...(verification.details ? { details: verification.details } : {}),
-        ...(diagnostics ? { diagnostics } : {}),
-        diagnosticsEnabled: snapshot.diagnosticResponses !== false,
-      });
-    } catch (error) {
-      this.logger.warn({ err: error }, 'Monitoring event could not be recorded');
+    if (!playground) {
+      try {
+        this.monitoringStore.record({
+          listenerId: snapshot.id,
+          blockchain: snapshot.blockchain,
+          method: verification.method,
+          consensusStrategy: verification.consensusStrategy,
+          quorum: snapshot.quorum,
+          totalProviders: endpoints.length,
+          agreeingProviders: verification.agreeingProviders,
+          disagreements: verification.disagreements,
+          disagreeingEndpointIds: verification.disagreeingEndpointIds,
+          outcome: verification.outcome,
+          errorCode,
+          durationMs: performance.now() - entryStarted,
+          providers: providerOutcomes,
+          ...(verification.details ? { details: verification.details } : {}),
+          ...(diagnostics ? { diagnostics } : {}),
+          diagnosticsEnabled: snapshot.diagnosticResponses !== false,
+        });
+      } catch (error) {
+        this.logger.warn({ err: error }, 'Monitoring event could not be recorded');
+      }
     }
 
     return notification ? undefined : gatewayResponse;

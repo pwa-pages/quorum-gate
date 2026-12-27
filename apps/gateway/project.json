@@ -15,6 +15,7 @@
         "format": ["cjs"],
         "bundle": true,
         "main": "apps/gateway/src/main.ts",
+        "additionalEntryPoints": ["apps/gateway/src/monitoring-worker.ts"],
         "tsConfig": "apps/gateway/tsconfig.app.json",
         "assets": ["apps/gateway/src/assets"],
         "generatePackageJson": false,
@@ -58,6 +59,7 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "dependsOn": ["build"],
       "options": {
         "command": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config apps/gateway/jest.config.cts --runInBand"
       }

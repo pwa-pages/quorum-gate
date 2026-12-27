@@ -77,6 +77,7 @@ test('dashboard serves SPA routes and proxies API requests and failures', async 
     request.on('data', (chunk) => {
       body += chunk;
     });
+
     request.on('end', () => {
       response.writeHead(201, { 'content-type': 'application/json' });
       response.end(
@@ -160,6 +161,45 @@ test('dashboard serves SPA routes and proxies API requests and failures', async 
   const failure = await fetch(`${address}/api/health`);
   assert.equal(failure.status, 502);
   assert.deepEqual(await failure.json(), { error: 'Bad Gateway' });
+});
+
+test('dashboard propagates production-test client disconnects to the gateway', async (t) => {
+  const browserPath = mkdtempSync(join(tmpdir(), 'quorumgate-dashboard-'));
+  t.after(() => rmSync(browserPath, { recursive: true, force: true }));
+  let started;
+  let closed;
+  const gatewayStarted = new Promise((resolve) => { started = resolve; });
+  const gatewayClosed = new Promise((resolve) => { closed = resolve; });
+  const gateway = http.createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      response.on('close', closed);
+      started();
+    });
+  });
+  await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+  t.after(() => gateway.close());
+  const app = createDashboardServer({
+    gatewayUrl: `http://127.0.0.1:${gateway.address().port}`,
+    browserPath,
+    logger: false,
+  });
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => app.close());
+  const controller = new AbortController();
+  const pending = fetch(`${address}/api/developer/playground/test-production`, {
+    method: 'POST',
+    body: '{}',
+    signal: controller.signal,
+  });
+  const cancelled = assert.rejects(pending, { name: 'AbortError' });
+  await gatewayStarted;
+  controller.abort();
+  await cancelled;
+  assert.equal(await Promise.race([
+    gatewayClosed.then(() => 'closed'),
+    new Promise((resolve) => setTimeout(() => resolve('not cancelled'), 500)),
+  ]), 'closed');
 });
 
 test('dashboard rejects invalid gateway origins', () => {

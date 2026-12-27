@@ -51,6 +51,8 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
   private readonly events = new Map<number, StoredEvent>();
   private readonly listeners = new Map<string, Map<number, StoredEvent>>();
   private readonly health = new Map<string, ProviderHealth>();
+  private readonly healthRecordIds = new Map<string, number>();
+  private readonly healthSuccessIds = new Map<string, number>();
   private readonly healthByListener = new Map<
     string,
     Map<string, ProviderHealth>
@@ -69,6 +71,14 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
 
   setNextId(nextId: number): void {
     this.nextId = Math.max(this.nextId, nextId);
+  }
+
+  nextRecordId(): number {
+    return this.nextId;
+  }
+
+  snapshot(listenerId: string): StoredEvent[] {
+    return Array.from(this.listeners.get(listenerId)?.values() ?? []);
   }
 
   record(event: MonitoringEvent): void {
@@ -158,7 +168,7 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
             : (previous?.lastSuccessAt ?? null),
         lastError: provider.status === 'valid' ? null : provider.status,
       };
-      this.addHealth(health);
+      this.addHealth(health, id);
       changedHealth.delete(key);
       changedHealth.set(key, health);
       if (changedHealth.size > MONITORING_LIMITS.providerHealth) {
@@ -252,11 +262,17 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     this.addHealth(health);
   }
 
-  private addHealth(health: ProviderHealth): void {
+  private addHealth(health: ProviderHealth, recordId = 0): void {
     const { listenerId, endpointId } = health;
     const key = `${listenerId.length}:${listenerId}${endpointId}`;
     this.health.delete(key);
     this.health.set(key, health);
+    this.healthRecordIds.set(key, recordId);
+    if (health.status === 'valid') {
+      this.healthSuccessIds.set(key, recordId);
+    } else if (!this.healthSuccessIds.has(key)) {
+      this.healthSuccessIds.set(key, 0);
+    }
     const listenerHealth =
       this.healthByListener.get(listenerId) ??
       new Map<string, ProviderHealth>();
@@ -267,6 +283,8 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
       if (oldest !== undefined) {
         const evicted = this.health.get(oldest);
         this.health.delete(oldest);
+        this.healthRecordIds.delete(oldest);
+        this.healthSuccessIds.delete(oldest);
         if (evicted) {
           const healthForListener = this.healthByListener.get(
             evicted.listenerId,
@@ -299,6 +317,11 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     if (!oldest) {
       return;
     }
+    this.removeStoredEvent(oldest);
+    this.droppedEvents++;
+  }
+
+  private removeStoredEvent(oldest: StoredEvent): void {
     const { id, listenerId } = oldest.record;
     this.events.delete(id);
     this.failures.delete(id);
@@ -322,7 +345,6 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     if (history?.size === 0) {
       this.listeners.delete(listenerId);
     }
-    this.droppedEvents++;
   }
 
   history(
@@ -424,11 +446,41 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     this.events.clear();
     this.listeners.clear();
     this.health.clear();
+    this.healthRecordIds.clear();
+    this.healthSuccessIds.clear();
     this.healthByListener.clear();
     this.failures.clear();
     this.counts.clear();
     this.droppedEvents = 0;
 
+    return deleted;
+  }
+
+  clearThrough(id: number): number {
+    let deleted = 0;
+    for (const event of this.events.values()) {
+      if (event.record.id <= id) {
+        deleted += 1 + Number(this.failures.has(event.record.id));
+        this.removeStoredEvent(event);
+      }
+    }
+    for (const [key, health] of this.health) {
+      if ((this.healthRecordIds.get(key) ?? 0) <= id) {
+        this.health.delete(key);
+        this.healthRecordIds.delete(key);
+        this.healthSuccessIds.delete(key);
+        const byListener = this.healthByListener.get(health.listenerId);
+        byListener?.delete(health.endpointId);
+        if (byListener?.size === 0) {
+          this.healthByListener.delete(health.listenerId);
+        }
+        deleted++;
+      } else if ((this.healthSuccessIds.get(key) ?? 0) <= id) {
+        health.lastSuccessAt = null;
+        this.healthSuccessIds.delete(key);
+      }
+    }
+    this.droppedEvents = 0;
     return deleted;
   }
 

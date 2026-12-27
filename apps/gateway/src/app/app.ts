@@ -1,9 +1,8 @@
-import { extname } from 'node:path';
+import { extname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import type { DatabaseSync } from 'node:sqlite';
 
 import { BscRpcHandler } from '@quorum-gate/blockchain-bsc';
 import { BlockchainHandlerRegistry } from '@quorum-gate/blockchain';
@@ -24,24 +23,22 @@ import { registerPlaygroundRoutes } from './playground-routes';
 import { RpcEntryProcessor } from './rpc-entry';
 import { RpcRequestVerifier } from './rpc-request-verifier';
 import { RpcVerificationService } from './rpc-verification';
+import { playgroundRpcContext } from './playground-rpc-context';
 import { GatewayMetrics } from './gateway-metrics';
 import {
   InMemoryMonitoringStore,
   type MonitoringStoreApi,
 } from './monitoring-store';
-import { MonitoringPersistence } from './monitoring-persistence';
-import { MonitoringQueries } from './monitoring-queries';
-import {
-  monitoringDatabasePath,
-  openMonitoringDatabase,
-} from './monitoring-database';
+import { MonitoringWorkerClient } from './monitoring-worker-client';
+import { monitoringDatabasePath } from './monitoring-database';
 
 export interface CreateAppOptions {
   dashboardPath?: string;
   config?: Partial<GatewayConfig>;
   repository?: GatewayRepository;
   monitoringStore?: MonitoringStoreApi;
-  monitoringDatabase?: DatabaseSync;
+  monitoringDatabasePath?: string;
+  monitoringWorkerPath?: string;
 }
 
 function mergeGatewayConfig(options: CreateAppOptions): GatewayConfig {
@@ -151,59 +148,38 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   const verification = new RpcVerificationService(config, semaphore);
   const monitoringStore =
     options.monitoringStore ?? new InMemoryMonitoringStore();
-  let monitoringDatabase = options.monitoringDatabase;
-  if (!options.monitoringStore && !monitoringDatabase) {
-    try {
-      monitoringDatabase = openMonitoringDatabase(
-        monitoringDatabasePath(repository.databasePath),
-        app.log,
-      );
-    } catch (error) {
-      if (!options.repository) {
-        repository.close();
-      }
-      throw error;
-    }
-  }
-  let monitoringPersistence: MonitoringPersistence | undefined;
+  let monitoringPersistence: MonitoringWorkerClient | undefined;
   try {
     if (
       !options.monitoringStore &&
-      monitoringStore instanceof InMemoryMonitoringStore &&
-      monitoringDatabase
+      monitoringStore instanceof InMemoryMonitoringStore
     ) {
-      monitoringPersistence = new MonitoringPersistence(
-        monitoringDatabase,
+      monitoringPersistence = new MonitoringWorkerClient(
+        options.monitoringDatabasePath ??
+          monitoringDatabasePath(repository.databasePath),
         monitoringStore,
         config,
         app.log,
+        options.monitoringWorkerPath ??
+          join(__dirname, 'monitoring-worker.js'),
       );
     }
   } catch (error) {
-    if (!options.monitoringDatabase) {
-      monitoringDatabase?.close();
-    }
     if (!options.repository) {
       repository.close();
     }
     throw error;
   }
-  const monitoringQueries =
-    monitoringPersistence &&
-    monitoringDatabase &&
-    monitoringStore instanceof InMemoryMonitoringStore
-      ? new MonitoringQueries(
-          monitoringDatabase,
-          monitoringStore,
-          monitoringPersistence,
-          config,
-        )
-      : undefined;
+  const monitoringQueries = monitoringPersistence;
   const gatewayMetrics = new GatewayMetrics(
     monitoringStore,
     semaphore,
     monitoringPersistence,
   );
+
+  app.addHook('onReady', async () => {
+    await monitoringPersistence?.ready();
+  });
 
   app.setErrorHandler((error, request, reply) => {
     app.log.warn({ err: error }, 'Request rejected');
@@ -214,7 +190,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   });
 
   app.addHook('onResponse', async (request, reply) => {
-    if (!request.url.startsWith('/rpc/')) {
+    if (!request.url.startsWith('/rpc/') || playgroundRpcContext.getStore()) {
       return;
     }
     gatewayMetrics.recordRpcHttpResponse(reply.elapsedTime);
@@ -283,12 +259,12 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
 
   app.addHook('onClose', async () => {
     gatewayMetrics.close();
-    monitoringPersistence?.close();
-    if (!options.monitoringDatabase) {
-      monitoringDatabase?.close();
-    }
-    if (!options.repository) {
-      repository.close();
+    try {
+      await monitoringPersistence?.close();
+    } finally {
+      if (!options.repository) {
+        repository.close();
+      }
     }
   });
   return app;

@@ -1,0 +1,260 @@
+<section class="benchmark">
+  <header class="page-heading"><h2>Performance benchmark</h2></header>
+  <p class="hint">
+    Runs production RPC verification through the developer Playground without
+    recording production monitoring. Benchmarks share upstream capacity with
+    live traffic.
+  </p>
+  @if (!available()) {
+  <p class="notice" role="status">
+    Developer Playground is unavailable. Enable developer mode and connect with
+    a management token.
+  </p>
+  } @if (statusMessage) {
+  <p class="notice" role="status">{{ statusMessage }}</p>
+  } @if (cancellationMessage()) {
+  <p class="notice" role="alert">{{ cancellationMessage() }}</p>
+  }
+  <section class="panel controls">
+    <div class="grid">
+      <label
+        >Listener
+        <select
+          [ngModel]="session.selectedListenerId()"
+          (ngModelChange)="changeListener($event)"
+          [disabled]="benchmarkRunning() || session.running()"
+        >
+          <option value="">Select listener</option>
+          @for (listener of session.listeners(); track listener.id) {
+          <option [value]="listener.id">{{ listener.name }}</option>
+          }
+        </select>
+      </label>
+      <label
+        >RPC method / test case
+        <select
+          [(ngModel)]="selectedCaseId"
+          [disabled]="benchmarkRunning() || session.running()"
+        >
+          <option value="">Select test case</option>
+          @for (testCase of session.testCases(); track testCase.id) {
+          <option [value]="testCase.id">
+            {{ testCase.method }} — {{ testCase.name }}
+          </option>
+          }
+        </select>
+      </label>
+      <label
+        >Measured requests
+        <input
+          type="number"
+          min="1"
+          max="10000"
+          step="1"
+          [(ngModel)]="measuredRequests"
+          [disabled]="benchmarkRunning()"
+        />
+      </label>
+      <label
+        >Warm-up requests
+        <input
+          type="number"
+          min="0"
+          max="1000"
+          step="1"
+          [(ngModel)]="warmupRequests"
+          [disabled]="benchmarkRunning()"
+        />
+      </label>
+      <label
+        >Maximum concurrent requests
+        <input
+          type="number"
+          min="1"
+          max="32"
+          step="1"
+          [(ngModel)]="concurrency"
+          [disabled]="benchmarkRunning()"
+        />
+      </label>
+    </div>
+    <div class="actions">
+      <button
+        class="button secondary"
+        type="button"
+        (click)="discover()"
+        [disabled]="!available() || benchmarkRunning() || session.running() || session.selectedProviderIds().length === 0"
+      >
+        Discover &amp; generate requests
+      </button>
+      <span class="hint"
+        >Discovery uses the listener's enabled endpoints. Production
+        verification always uses the listener's configured quorum and enabled
+        endpoints. @if (serverConcurrency(); as limit) { The gateway allows {{
+        limit }} concurrent Playground executions; excess requests may queue or
+        be rejected. }</span
+      >
+    </div>
+    @if (selectedCase(); as testCase) {
+    <label
+      >JSON-RPC request
+      <textarea
+        rows="7"
+        spellcheck="false"
+        [ngModel]="requestJson(testCase)"
+        (ngModelChange)="updateRequest(testCase, $event)"
+        [disabled]="benchmarkRunning()"
+      ></textarea>
+    </label>
+    @if (testCase.unavailableReason) {
+    <p class="notice">
+      {{ testCase.unavailableReason }} Use discovery or edit parameters.
+    </p>
+    } @if (session.requestValidationErrors()[testCase.id]; as error) {
+    <p class="notice">{{ error }}</p>
+    }
+    <p class="hint">
+      The request method must match the selected catalogue case. Unsupported
+      production methods will be reported as failures.
+    </p>
+    }
+    <div class="actions">
+      <button
+        class="button primary"
+        type="button"
+        (click)="start()"
+        [disabled]="!canStart()"
+      >
+        Start benchmark
+      </button>
+      @if (benchmarkRunning()) {
+      <button class="button danger" type="button" (click)="cancelBenchmark()">
+        Cancel
+      </button>
+      }
+    </div>
+    <div class="progress" aria-live="polite">
+      Warm-up {{ progress().warmup }} / {{ warmupRequests }} · Measured
+      completed {{ progress().completed }} / {{ measuredRequests }} · Successful
+      {{ progress().success }} · Failed {{ progress().failure }} · Elapsed {{
+      progress().elapsedMs / 1000 | number:'1.1-1' }} s
+    </div>
+  </section>
+
+  @if (result(); as report) {
+  <section class="panel results">
+    <div class="actions">
+      <h3>Results @if (report.benchmark.cancelled) { (cancelled) }</h3>
+      <button
+        class="button secondary"
+        type="button"
+        (click)="exportBenchmark()"
+      >
+        Export JSON
+      </button>
+    </div>
+    <p>
+      Total {{ report.summary.durationMs / 1000 | number:'1.2-2' }} s · Measured
+      {{ report.summary.measuredDurationMs / 1000 | number:'1.2-2' }} s · {{
+      report.summary.requestsPerSecond === null ? '—' :
+      (report.summary.requestsPerSecond | number:'1.2-2') }} requests/s ·
+      Success {{ report.summary.successRate === null ? '—' :
+      (report.summary.successRate | percent:'1.1-1') }} · Failure {{
+      report.summary.failureRate === null ? '—' : (report.summary.failureRate |
+      percent:'1.1-1') }} · Cancelled {{ report.summary.cancelled }}
+    </p>
+    <p class="hint">
+      Rates exclude cancelled requests; throughput uses the measured phase.
+      Warm-ups are excluded from all statistics.
+    </p>
+    <div class="comparisons" aria-label="Endpoint latency comparison">
+      @for (comparison of comparisons(report); track comparison.outcome) {
+      <div class="comparison">
+        <strong>{{ comparison.outcome }} endpoint latency</strong>
+        <label
+          >p50
+          <meter
+            min="0"
+            [max]="comparison.scale"
+            [value]="comparison.stats.p50"
+          ></meter>
+          {{ comparison.stats.p50 | number:'1.1-1' }} ms</label
+        >
+        <label
+          >p95
+          <meter
+            min="0"
+            [max]="comparison.scale"
+            [value]="comparison.stats.p95"
+          ></meter>
+          {{ comparison.stats.p95 | number:'1.1-1' }} ms</label
+        >
+        <span class="hint"
+          >Shared scale: {{ comparison.scale | number:'1.1-1' }} ms</span
+        >
+      </div>
+      }
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Outcome</th>
+            <th>Timing (ms)</th>
+            <th>Samples</th>
+            <th>Min</th>
+            <th>Mean</th>
+            <th>p50</th>
+            <th>p95</th>
+            <th>p99</th>
+            <th>Max</th>
+            <th>Std dev</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of rows(report); track row.outcome + row.name) {
+          <tr>
+            <td>{{ row.outcome }}</td>
+            <td>{{ row.name }}</td>
+            @if (row.stats; as stats) {
+            <td>{{ stats.count }}</td>
+            <td>{{ stats.min | number:'1.1-1' }}</td>
+            <td>{{ stats.mean | number:'1.1-1' }}</td>
+            <td>{{ stats.p50 | number:'1.1-1' }}</td>
+            <td>{{ stats.p95 | number:'1.1-1' }}</td>
+            <td>{{ stats.p99 | number:'1.1-1' }}</td>
+            <td>{{ stats.max | number:'1.1-1' }}</td>
+            <td>{{ stats.standardDeviation | number:'1.1-1' }}</td>
+            } @else {
+            <td colspan="8">Unavailable</td>
+            }
+          </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="hint">
+      The endpoint duration includes browser networking and response parsing,
+      the developer wrapper, routing and serialization. Endpoint minus maximum
+      upstream is not gateway processing overhead: it also includes network
+      latency, queueing and scheduling. Missing or cancelled upstream timings
+      are not zero; a per-request maximum is omitted when contacted timings are
+      incomplete. Actual upstream waiting is not currently exposed.
+    </p>
+    <h3>Error breakdown</h3>
+    @if (report.summary.errors | keyvalue; as errors) { @if (errors.length) {
+    <ul>
+      @for (error of errors; track error.key) {
+      <li>{{ error.key }}: {{ error.value }}</li>
+      }
+    </ul>
+    } @else {
+    <p>None</p>
+    } }
+    <p class="hint">
+      Export omits endpoint details, listener names and all parameter values to
+      avoid disclosing credentials or other sensitive data.
+    </p>
+  </section>
+  }
+</section>

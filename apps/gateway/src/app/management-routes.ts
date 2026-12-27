@@ -10,7 +10,7 @@ import { parseStrictJson } from '@quorum-gate/core';
 import type { GatewayConfig } from './config';
 import type { ListenerConfigurationService } from './listener-config';
 import type { MonitoringStoreApi } from './monitoring-store';
-import type { MonitoringQueries } from './monitoring-queries';
+import type { MonitoringQueryApi } from './monitoring-query-api';
 import type { RpcVerificationService } from './rpc-verification';
 import { parseBody, BadRequestError, isRecord, errorMessage } from './errors';
 import {
@@ -31,8 +31,8 @@ export interface ManagementRouteContext {
   blockchainHandlers: BlockchainHandlerRegistry;
   verification: RpcVerificationService;
   monitoringStore: MonitoringStoreApi;
-  monitoringQueries?: MonitoringQueries;
-  clearMonitoring: () => number;
+  monitoringQueries?: MonitoringQueryApi;
+  clearMonitoring: () => number | Promise<number>;
   metrics: () => Record<string, unknown>;
 }
 

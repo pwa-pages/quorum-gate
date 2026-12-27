@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 export class UpstreamSemaphore {
   private active = 0;
+  private monitoredActive = 0;
   private readonly groups = new Map<
     symbol,
     Array<{ grant: () => void; cancel: () => void }>
@@ -27,15 +28,17 @@ export class UpstreamSemaphore {
     group: symbol,
     signal: AbortSignal,
     onQueueDuration?: (durationMs: number) => void,
+    trackMetrics = true,
   ): Promise<T> {
     signal.throwIfAborted();
     if (this.active < this.limit) {
-      this.recordActiveTime();
       this.active++;
       onQueueDuration?.(0);
     } else {
       if (this.queued >= this.maximumQueued) {
-        this.queueRejected++;
+        if (trackMetrics) {
+          this.queueRejected++;
+        }
         throw new Error('Upstream concurrency queue is full');
       }
       const queuedAt = performance.now();
@@ -43,7 +46,9 @@ export class UpstreamSemaphore {
         const entry = {
           grant: () => {
             const queueDurationMs = performance.now() - queuedAt;
-            this.recordWait(queuedAt);
+            if (trackMetrics) {
+              this.recordWait(queuedAt);
+            }
             onQueueDuration?.(queueDurationMs);
             signal.removeEventListener('abort', entry.cancel);
             resolve();
@@ -56,8 +61,10 @@ export class UpstreamSemaphore {
             if (entries && index >= 0) {
               entries.splice(index, 1);
               this.queued--;
-              this.recordWait(queuedAt);
-              this.queueCancelled++;
+              if (trackMetrics) {
+                this.recordWait(queuedAt);
+                this.queueCancelled++;
+              }
               if (!entries.length) {
                 this.groups.delete(group);
                 this.order.splice(this.order.indexOf(group), 1);
@@ -81,17 +88,25 @@ export class UpstreamSemaphore {
         }
       });
     }
+    if (trackMetrics) {
+      this.recordActiveTime();
+      this.monitoredActive++;
+    }
     try {
       signal.throwIfAborted();
       return await operation();
     } finally {
+      if (trackMetrics) {
+        this.recordActiveTime();
+        this.monitoredActive--;
+      }
       this.release();
     }
   }
 
   private recordActiveTime(): void {
     const now = performance.now();
-    this.activeSlotMs += (now - this.activeChangedAt) * this.active;
+    this.activeSlotMs += (now - this.activeChangedAt) * this.monitoredActive;
     this.activeChangedAt = now;
   }
 
@@ -112,7 +127,7 @@ export class UpstreamSemaphore {
       queueLimit: this.maximumQueued,
       utilization:
         elapsed > 0
-          ? (this.activeSlotMs + (now - this.activeChangedAt) * this.active) /
+          ? (this.activeSlotMs + (now - this.activeChangedAt) * this.monitoredActive) /
             (elapsed * this.limit)
           : 0,
       queueWaitCount: this.queueWaitCount,
@@ -141,7 +156,6 @@ export class UpstreamSemaphore {
       }
       next.grant();
     } else {
-      this.recordActiveTime();
       this.active--;
     }
   }

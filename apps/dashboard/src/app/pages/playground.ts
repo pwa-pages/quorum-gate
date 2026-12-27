@@ -40,6 +40,7 @@ export class Playground implements OnInit {
             name: listener.name,
             blockchain: listener.blockchain,
             quorum: listener.quorum,
+            timeoutMs: listener.timeoutMs,
             endpoints: listener.endpoints.map((endpoint) => ({
               id: endpoint.id,
               name: endpoint.name,

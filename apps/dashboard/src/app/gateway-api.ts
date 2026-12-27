@@ -50,6 +50,7 @@ export class GatewayApi {
   developerPlaygroundStatus() {
     return this.http.get<{
       developerMode: boolean;
+      gatewayVersion?: string;
       referenceHeightOffset: number;
       maxResponseBytes: number;
       maxConcurrency: number;
@@ -108,7 +109,7 @@ export class GatewayApi {
   }
 
   playgroundTestProduction(value: unknown) {
-    return this.http.post<unknown>(
+    return this.http.post<{ executionId: string; results: import('./playground-session').ProductionTestResult[] }>(
       '/api/developer/playground/test-production',
       value,
       { headers: this.headers },

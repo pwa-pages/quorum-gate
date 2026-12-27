@@ -115,6 +115,10 @@ function createDashboardServer({ gatewayUrl, browserPath, logger = true }) {
     );
 
     proxy.on('error', (error) => {
+      if (reply.raw.destroyed) {
+        request.log.debug(error, 'Dashboard client disconnected');
+        return;
+      }
       request.log.error(error, 'Dashboard gateway proxy failed');
       if (!reply.raw.headersSent) {
         reply.raw.writeHead(502, { 'content-type': 'application/json' });
@@ -124,6 +128,13 @@ function createDashboardServer({ gatewayUrl, browserPath, logger = true }) {
       }
     });
     request.raw.on('aborted', () => proxy.destroy());
+    if (pathname === '/api/developer/playground/test-production') {
+      reply.raw.on('close', () => {
+        if (!reply.raw.writableEnded) {
+          proxy.destroy();
+        }
+      });
+    }
     request.raw.pipe(proxy);
   });
 

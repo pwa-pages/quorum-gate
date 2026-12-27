@@ -8,7 +8,8 @@
   },
   "files": [
     "cli.cjs",
-    "main.js"
+    "main.js",
+    "monitoring-worker.js"
   ],
   "publishConfig": {
     "access": "public"

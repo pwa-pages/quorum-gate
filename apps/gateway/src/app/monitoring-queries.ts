@@ -31,14 +31,24 @@ export function matchesHistoryFilter(
   );
 }
 
+export interface MonitoringQueryCache {
+  rows: PerformanceRowsCache;
+  revision: number;
+}
+
 export class MonitoringQueries {
-  private readonly cache: PerformanceRowsCache = new Map();
-  private revision = -1;
   constructor(
     private readonly db: DatabaseSync,
     private readonly store: InMemoryMonitoringStore,
-    private readonly persistence: MonitoringPersistence,
+    private readonly persistence: Pick<
+      MonitoringPersistence,
+      'pendingEvents' | 'liveSamples' | 'getRevision'
+    >,
     private readonly config: GatewayConfig,
+    private readonly cache: MonitoringQueryCache = {
+      rows: new Map(),
+      revision: -1,
+    },
   ) {}
 
   history(
@@ -232,9 +242,9 @@ export class MonitoringQueries {
     runtime: Record<string, unknown>,
   ) {
     const revision = this.persistence.getRevision();
-    if (revision !== this.revision) {
-      this.cache.clear();
-      this.revision = revision;
+    if (revision !== this.cache.revision) {
+      this.cache.rows.clear();
+      this.cache.revision = revision;
     }
     return queryPerformance(
       this.db,
@@ -248,7 +258,7 @@ export class MonitoringQueries {
             ? this.config.hourlyAggregateRetentionDays
             : this.config.dailyAggregateRetentionDays,
         liveSamples: this.persistence.liveSamples(listenerId),
-        cache: this.cache,
+        cache: this.cache.rows,
         includePartialBucket: true,
       },
     );

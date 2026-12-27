@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { version as gatewayVersion } from '../../package.json';
 import type { FastifyInstance } from 'fastify';
 import {
   BSC_PLAYGROUND_METHOD_ALLOWLIST,
@@ -20,6 +21,7 @@ import { UpstreamSemaphore } from './upstream-semaphore';
 import type { ProviderOutcome } from './diagnostics';
 import { evaluatePlaygroundConsensus } from './playground-consensus';
 import { compareJsonDocuments } from './playground-comparison';
+import { playgroundRpcContext } from './playground-rpc-context';
 
 interface ProviderExecution {
   providerId: string;
@@ -87,6 +89,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
 
   app.get('/api/developer/playground/status', async () => ({
     developerMode: true,
+    gatewayVersion,
     referenceHeightOffset: config.playgroundReferenceHeightOffset,
     maxResponseBytes: config.playgroundMaxResponseBytes,
     maxConcurrency: config.playgroundMaxConcurrency,
@@ -454,6 +457,12 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
     }
 
     const controller = new AbortController();
+    const cancelOnDisconnect = () => {
+      if (!reply.raw.writableEnded) {
+        controller.abort(new Error('Production test cancelled'));
+      }
+    };
+    reply.raw.once('close', cancelOnDisconnect);
     const results: Array<Record<string, unknown>> = [];
     activeProductionExecutions.set(executionId, { controller, results });
     const group = Symbol(`production-test-${executionId}`);
@@ -469,6 +478,8 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
         const requestValue = testCase['request'];
         const started = performance.now();
         const executionTimestamp = new Date().toISOString();
+        let capturedOutcomes: ProviderOutcome[] | undefined;
+        let capturedStrategy: string | undefined;
 
         try {
           if (!isRecord(requestValue) || typeof requestValue['method'] !== 'string') {
@@ -482,13 +493,24 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
           const requestText = JSON.stringify(requestValue);
           const response = await playgroundSemaphore.run(
             () =>
-              app.inject({
-                method: 'POST',
-                url: `/rpc/${encodeURIComponent(listener.slug)}`,
-                headers: { 'content-type': 'application/json' },
-                payload: requestText,
-                signal: controller.signal,
-              }),
+              playgroundRpcContext.run(
+                {
+                  signal: controller.signal,
+                  ...(body['includeUpstreamTimings'] === true
+                    ? { captureOutcomes: (outcomes: ProviderOutcome[], strategy: string) => {
+                      capturedOutcomes = outcomes;
+                      capturedStrategy = strategy;
+                    } }
+                    : {}),
+                },
+                () => app.inject({
+                  method: 'POST',
+                  url: `/rpc/${encodeURIComponent(listener.slug)}`,
+                  headers: { 'content-type': 'application/json' },
+                  payload: requestText,
+                  signal: controller.signal,
+                }),
+              ),
             group,
             controller.signal,
           );
@@ -553,6 +575,14 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               return 'Malformed or non-JSON-RPC response';
             })(),
             rawResponse,
+            ...(capturedOutcomes ? {
+              upstreamTimings: capturedOutcomes.map((provider) => ({
+                status: provider.status,
+                contacted: provider.contacted === true,
+                ...(provider.latencyMs === undefined ? {} : { durationMs: provider.latencyMs }),
+              })),
+              ...(capturedStrategy ? { consensusStrategy: capturedStrategy } : {}),
+            } : {}),
           });
         } catch (error) {
           const durationMs = Math.round(performance.now() - started);
@@ -584,6 +614,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
 
       return { executionId, results };
     } finally {
+      reply.raw.removeListener('close', cancelOnDisconnect);
       activeProductionExecutions.delete(executionId);
     }
   });

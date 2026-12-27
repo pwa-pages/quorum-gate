@@ -238,6 +238,46 @@ and response transmission. Batch entries have independent verification times;
 the HTTP metric covers the entire request instead.
 Individual JSON-RPC requests and batches are supported. `maxBatchSize` limits
 the number of entries in a batch; empty or oversized batches are rejected.
+
+### Developer Performance benchmark
+
+When developer mode is enabled, **Performance** runs a client-orchestrated
+benchmark using the Playground catalogue and the same production RPC route,
+verification, consensus, upstream semaphore, timeouts and SSRF protections as
+the production test. Select a listener and case, optionally run discovery or
+edit its JSON-RPC request, and choose 1–10,000 measured requests, 0–1,000
+warm-ups and 1–32 concurrent dashboard requests. Warm-ups finish before
+measurement begins. Avoid changing the listener configuration during a run:
+each request uses the listener snapshot current at its dispatch. Benchmarks
+share upstream capacity with production and
+can affect live traffic even though their verification history, provider
+health and RPC HTTP monitoring counters are isolated.
+Live upstream active and queued gauges still reflect shared resource usage;
+benchmark-owned semaphore waits, cancellations, rejections and utilization
+are excluded from cumulative upstream metrics. Process-wide event-loop metrics
+also naturally include the work.
+
+Each measured duration starts before the dashboard sends a production-test HTTP
+request and ends after the response has arrived and been parsed. It includes
+the developer wrapper and its internal RPC injection, so it is not precisely
+the same as an external call to `/rpc/<slug>`. The optional upstream samples
+come from the production verification outcomes; for valid responses they also
+include response validation and normalization, and they are not a sum of
+concurrent requests. A maximum and endpoint-minus-maximum are computed per
+request only when timings for all contacted upstreams are complete and not
+cancelled. Uncontacted or early-cancelled providers are shown in the individual
+measurements, not invented as zero. The difference is **not** exact gateway
+overhead: browser work, networking, scheduling, queueing and serialization can
+contribute. Actual upstream waiting is not currently exposed.
+
+Success, failure and cancellation timings are separate. Percentiles use linear
+interpolation at rank `(n - 1) * p`, and standard deviation is the population
+standard deviation. Rates exclude cancelled requests; throughput uses the
+measured phase. Cancellation stops new requests and aborts active ones. Exports
+include the gateway package version, timings, statistics and non-sensitive
+listener and quorum settings. Endpoint URLs, credentials, listener names and
+all parameter values are deliberately omitted or redacted; error messages are
+reduced to safe categories. No benchmark history is stored.
 Entries are verified independently and share the listener deadline and global
 upstream concurrency limit. Notifications are processed without a response;
 notification-only batches receive HTTP 204.

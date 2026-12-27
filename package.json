@@ -5,7 +5,8 @@
   "private": true,
   "scripts": {
     "build:packages": "nx build gateway && nx build dashboard && node scripts/prepare-packages.cjs",
-    "test:package-runtime": "node --test scripts/package-runtime.test.cjs"
+    "test:package-runtime": "node --test scripts/package-runtime.test.cjs",
+    "test:gateway-package": "node --test scripts/gateway-package.test.cjs"
   },
   "dependencies": {
     "@angular/common": "22.1.8",
