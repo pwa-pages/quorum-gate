@@ -107,6 +107,7 @@ export interface ProductionTestResult {
   };
   executionTimestamp: string;
   status: 'accepted' | 'rejected' | 'failed' | 'cancelled';
+  analysis?: import('@quorum-gate/shared-types').ProductionTestAnalysis;
   httpStatus?: number;
   durationMs: number;
   responseSize: number;

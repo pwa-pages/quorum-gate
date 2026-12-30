@@ -74,6 +74,7 @@ export function compactAnalysisExport(reportValue: JsonRecord): JsonRecord {
     const cases = Array.isArray(casesValue) ? casesValue : [];
     compactMethods[method] = cases.map((caseValue) => {
       const testCase = { ...record(caseValue) };
+      if (testCase['execution'] === null) {return testCase;}
       const discoveryRef = getDiscoveryRef(testCase['discovery']);
       const structure = compactStructure(
         testCase['responseStructure'],

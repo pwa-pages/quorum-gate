@@ -142,6 +142,19 @@ export interface VerificationDiagnostics {
   omitted?: string;
 }
 
+export interface ProductionTestAnalysis {
+  groups: VerificationDetails['groups'];
+  consensus?: VerificationDetails['consensus'];
+  providers: Array<{
+    endpointId: string;
+    endpointName: string;
+    status: 'valid' | 'invalid' | 'timed-out' | 'unavailable' | 'cancelled';
+    httpStatus?: number;
+    latencyMs?: number;
+    error?: string;
+  }>;
+}
+
 export type DiagnosticStatus = 'available' | 'disabled' | 'expired' | 'missing';
 
 export interface ProviderPerformanceTiming {

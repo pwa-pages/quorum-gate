@@ -9,6 +9,7 @@ import type { RpcListener } from '@quorum-gate/shared-types';
 import type { GatewayConfig } from './config';
 import type { RpcEntryProcessor } from './rpc-entry';
 import { jsonRpcError } from './errors';
+import { PRODUCTION_ANALYSIS_HEADER } from './production-test-analysis';
 
 export interface RpcRouteContext {
   app: FastifyInstance;
@@ -46,6 +47,7 @@ export function registerRpcRoute(ctx: RpcRouteContext): void {
         parseError = false,
       ): Promise<string | undefined> =>
         processor.process({
+          productionAnalysisToken: request.headers[PRODUCTION_ANALYSIS_HEADER],
           snapshot,
           endpoints,
           entry,

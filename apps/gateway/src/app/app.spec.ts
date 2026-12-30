@@ -201,7 +201,8 @@ describe('QuorumGate gateway', () => {
     const headerId = 'a'.repeat(64);
     const txId = 'b'.repeat(64);
     const path = `/blocks/${headerId}/proofFor/${txId}`;
-    expect((await app.inject({ url: `/ergo/ergo-proof${path}` })).statusCode).toBe(200);
+    expect((await app.inject({ url: `/rest/ergo-proof${path}` })).statusCode).toBe(200);
+    expect((await app.inject({ url: `/ergo/ergo-proof${path}` })).statusCode).toBe(404);
     const result = await app.inject({
       method: 'POST',
       url: '/api/developer/playground/execute',
@@ -243,7 +244,7 @@ describe('QuorumGate gateway', () => {
       quorum: 2,
     } as RpcListener);
 
-    const accepted = await app.inject({ url: '/ergo/ergo-rest/info' });
+    const accepted = await app.inject({ url: '/rest/ergo-rest/info' });
     expect(accepted.statusCode).toBe(200);
     expect(accepted.body).toBe(largeNumberBody);
 
@@ -255,7 +256,7 @@ describe('QuorumGate gateway', () => {
       blockchain: 'ergo',
       quorum: 2,
     } as RpcListener);
-    const rejected = await app.inject({ url: '/ergo/ergo-rest/info' });
+    const rejected = await app.inject({ url: '/rest/ergo-rest/info' });
     expect(rejected.statusCode).toBe(502);
     expect(rejected.json()).toMatchObject({
       error: 'Quorum verification failed',
@@ -307,7 +308,7 @@ describe('QuorumGate gateway', () => {
 
     const success = await app.inject({
       method: 'POST',
-      url: '/ergo/ergo-submit/transactions',
+      url: '/rest/ergo-submit/transactions',
       headers: { 'content-type': 'application/json' },
       payload: signedTransaction,
     });
@@ -319,7 +320,7 @@ describe('QuorumGate gateway', () => {
 
     const failure = await app.inject({
       method: 'POST',
-      url: '/ergo/ergo-submit/transactions',
+      url: '/rest/ergo-submit/transactions',
       headers: { 'content-type': 'application/json' },
       payload: signedTransaction,
     });
@@ -1247,6 +1248,28 @@ describe('QuorumGate gateway', () => {
       { testCaseId: 'forward', status: 'failed', transportError: 'Unsupported or forwarding-only Ergo operation' },
       { testCaseId: 'invalid', status: 'failed', transportError: 'Invalid Ergo REST path, query, or request body' },
     ]);
+    const results = response.json().results;
+    expect(results[0].analysis).toMatchObject({
+      groups: expect.arrayContaining([
+        expect.objectContaining({ endpointIds: expect.arrayContaining(['0', '1']), count: 2 }),
+      ]),
+      consensus: { requiredQuorum: 2, decision: 'accepted' },
+      providers: expect.arrayContaining([
+        expect.objectContaining({ endpointId: '0', status: 'valid', httpStatus: 200 }),
+      ]),
+    });
+    expect(results[4].analysis).toMatchObject({
+      groups: expect.arrayContaining([
+        expect.objectContaining({ endpointIds: ['0'], count: 1 }),
+        expect.objectContaining({ endpointIds: ['1'], count: 1 }),
+        expect.objectContaining({ endpointIds: ['2'], count: 1 }),
+      ]),
+      consensus: { requiredQuorum: 2, decision: 'rejected' },
+    });
+    expect(results[4].analysis.providers).toHaveLength(3);
+    expect(results[5].analysis).toBeUndefined();
+    expect(JSON.stringify(results[4].analysis)).not.toContain('127.0.0.1');
+    expect(JSON.stringify(results[4].analysis)).not.toContain('"value"');
     expect(calls.filter((call) => call.url?.startsWith('/blocks/chainSlice'))).toHaveLength(3);
     expect(calls.filter((call) => call.url === '/utils/hash/blake2b'))
       .toEqual(expect.arrayContaining([{ provider: 0, method: 'POST', url: '/utils/hash/blake2b', body: '"hello"' }]));
@@ -1316,7 +1339,14 @@ describe('QuorumGate gateway', () => {
     expect(progress.headers['cache-control']).toBe('no-store');
     expect(progress.json()).toMatchObject({
       nextOffset: 1,
-      results: [{ testCaseId: 'first', status: 'accepted' }],
+      results: [{
+        testCaseId: 'first', status: 'accepted',
+        analysis: {
+          groups: [{ endpointIds: ['a'], count: 1 }],
+          consensus: { requiredQuorum: 1, decision: 'accepted' },
+          providers: [{ endpointId: 'a', status: 'valid', httpStatus: 200 }],
+        },
+      }],
     });
     const after = await app.inject({
       url: `${progressUrl}?after=1`,
@@ -1739,7 +1769,7 @@ describe('QuorumGate gateway', () => {
     expect(metrics.monitoring.dropped).toBe(0);
   });
 
-  it('keeps API and RPC 404s distinct from production dashboard fallbacks', async () => {
+  it('keeps API and listener 404s distinct from production dashboard fallbacks', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'quorumgate-dashboard-'));
     const staticRepository = new GatewayRepository(':memory:');
     writeFileSync(join(directory, 'index.html'), '<h1>QuorumGate</h1>');
@@ -1773,6 +1803,10 @@ describe('QuorumGate gateway', () => {
           })
         ).statusCode,
       ).toBe(404);
+      for (const url of ['/rest/missing/info', '/ergo/missing/info', '/rest', '/ergo']) {
+        expect((await staticApp.inject({ url, headers: { accept: 'text/html' } })).statusCode)
+          .toBe(404);
+      }
       expect(
         (
           await staticApp.inject({

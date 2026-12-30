@@ -122,7 +122,7 @@ export class ListenerDetail extends PageState {
     );
   }
   protected listenerUrl(listener: ListenerSummary): string {
-    return `${location.origin}/${listener.blockchain === 'ergo' ? 'ergo' : 'rpc'}/${listener.slug}`;
+    return `${location.origin}/${listener.blockchain === 'ergo' ? 'rest' : 'rpc'}/${listener.slug}`;
   }
   protected enabledEndpointCount(listener: ListenerSummary): number {
     return listener.endpoints.filter((endpoint) => endpoint.enabled).length;

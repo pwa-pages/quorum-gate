@@ -12,6 +12,7 @@ import { isRecord } from './errors';
 import type { MonitoringStoreApi } from './monitoring-store';
 import type { RpcVerificationService } from './rpc-verification';
 import type { UpstreamSemaphore } from './upstream-semaphore';
+import { captureProductionTestAnalysis, PRODUCTION_ANALYSIS_HEADER } from './production-test-analysis';
 
 export interface ErgoRestRouteContext {
   app: FastifyInstance;
@@ -30,7 +31,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
     Querystring: Record<string, unknown>;
   }>({
     method: ['GET', 'POST', 'HEAD'],
-    url: '/ergo/:listenerSlug/*',
+    url: '/rest/:listenerSlug/*',
     handler: async (request, reply) => {
       const listener = [...listeners.values()].find((item) => item.slug === request.params.listenerSlug);
       if (!listener || !listener.enabled || listener.blockchain !== 'ergo') {
@@ -204,6 +205,11 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       let diagnostics;
       if (listener.diagnosticResponses !== false && !selected) {
         diagnostics = createDiagnostics(outcomes, decision.groups, [], rawBody, undefined, details.consensus);
+      }
+      try {
+        captureProductionTestAnalysis(request.headers[PRODUCTION_ANALYSIS_HEADER], listener.id, outcomes, details);
+      } catch (error) {
+        app.log.warn({ err: error }, 'Production test analysis could not be captured');
       }
       try {
         monitoringStore.record({

@@ -220,7 +220,17 @@
       <table class="test-table">
         <thead>
           <tr>
-            <th class="selection-column">Select</th>
+            <th class="selection-column">
+              <input
+                #selectAllOperations
+                type="checkbox"
+                aria-label="Select all operations"
+                [disabled]="session.testCases().length === 0"
+                [checked]="allTestCasesSelected()"
+                [indeterminate]="hasSelectedTestCases() && !allTestCasesSelected()"
+                (change)="setAllTestCasesSelected(selectAllOperations.checked)"
+              />
+            </th>
             <th class="method-column">{{ currentListener()?.blockchain === 'ergo' ? 'REST operation' : 'RPC method' }} and description</th>
             <th class="success-column">Successful responses</th>
             <th class="comparison-column">Comparison result</th>
@@ -267,7 +277,7 @@
               result.selectedProviderCount }} } @else { — }
             </td>
             <td>
-              <span class="result-status comparison-status" [attr.data-status]="status(testCase.id)">
+              <span class="result-status comparison-status" [attr.data-status]="status(testCase.id)" [attr.data-consensus]="result ? comparisonConsensusState(result) : null">
                 {{ statusLabel(testCase.id) }}
               </span>
               @if (result &&
@@ -375,6 +385,14 @@
                 @if (productionResult.transportError) {
                 <p class="provider-error">{{ productionResult.transportError }}</p>
                 }
+                @if (productionResult.analysis; as analysis) {
+                <details>
+                  <summary>Production analysis</summary>
+                  <pre>{{ analysis | json }}</pre>
+                </details>
+                } @else {
+                <p>Provider analysis unavailable for this production test.</p>
+                }
                 @if (productionResult.rawResponse) {
                 <details>
                   <summary>Client-facing {{ currentListener()?.blockchain === 'ergo' ? 'REST' : 'JSON-RPC' }} response</summary>
@@ -392,7 +410,7 @@
               @if (result) {
               <section class="comparison-summary">
                 <h3>Comparison summary</h3>
-                <p class="result-status comparison-status" [attr.data-status]="result.status">
+                <p class="result-status comparison-status" [attr.data-status]="result.status" [attr.data-consensus]="comparisonConsensusState(result)">
                   {{ statusLabelFor(result.status) }}
                 </p>
                 @if (result.error) {

@@ -21,6 +21,8 @@ import type { RpcVerificationService } from './rpc-verification';
 import { UpstreamSemaphore } from './upstream-semaphore';
 import type { ProviderOutcome } from './diagnostics';
 import { evaluatePlaygroundConsensus } from './playground-consensus';
+import { PRODUCTION_ANALYSIS_HEADER, withProductionTestAnalysis } from './production-test-analysis';
+import type { ProductionTestAnalysis } from '@quorum-gate/shared-types';
 import { compareJsonDocuments } from './playground-comparison';
 import { prepareErgoRestRequest } from './ergo-rest-routes';
 import { serializePlaygroundTransaction } from './ergo-playground-transaction';
@@ -810,7 +812,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
             const query = prepared.query.toString();
             injectOptions = {
               method: prepared.method,
-              url: `/ergo/${encodeURIComponent(listener.slug)}${prepared.path}${query ? `?${query}` : ''}`,
+              url: `/rest/${encodeURIComponent(listener.slug)}${prepared.path}${query ? `?${query}` : ''}`,
               headers: prepared.body === undefined
                 ? {}
                 : { 'content-type': operation.requestBody?.contentType ?? 'application/json' },
@@ -831,8 +833,16 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
             };
           }
 
+          const capture: { listenerId: string; analysis?: ProductionTestAnalysis } = {
+            listenerId: listener.id,
+          };
           const response = await playgroundSemaphore.run(
-            () => app.inject(injectOptions),
+            () => withProductionTestAnalysis(capture, (token) =>
+              app.inject({
+                ...injectOptions,
+                headers: { ...injectOptions.headers, [PRODUCTION_ANALYSIS_HEADER]: token },
+              }),
+            ),
             group,
             controller.signal,
           );
@@ -882,6 +892,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
             },
             executionTimestamp,
             status: controller.signal.aborted ? 'cancelled' : outcome,
+            ...(capture.analysis ? { analysis: capture.analysis } : {}),
             httpStatus: response.statusCode,
             durationMs,
             responseSize: Buffer.byteLength(rawResponse),

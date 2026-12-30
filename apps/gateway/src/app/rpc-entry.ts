@@ -9,8 +9,10 @@ import { createDiagnostics } from './diagnostics';
 import { isRecord, jsonRpcError } from './errors';
 import type { MonitoringStoreApi } from './monitoring-store';
 import { RpcRequestVerifier, type RpcVerificationRequest } from './rpc-request-verifier';
+import { captureProductionTestAnalysis } from './production-test-analysis';
 
 export interface RpcEntryRequest {
+  productionAnalysisToken?: string | string[];
   snapshot: RpcListener;
   endpoints: RpcListener['endpoints'];
   entry: unknown;
@@ -38,6 +40,7 @@ export class RpcEntryProcessor {
   ) {}
 
   async process({
+    productionAnalysisToken,
     snapshot,
     endpoints,
     entry,
@@ -102,6 +105,11 @@ export class RpcEntryProcessor {
       }
     }
 
+    try {
+      captureProductionTestAnalysis(productionAnalysisToken, snapshot.id, providerOutcomes, verification.details);
+    } catch (error) {
+      this.logger.warn({ err: error }, 'Production test analysis could not be captured');
+    }
     try {
       this.monitoringStore.record({
         listenerId: snapshot.id,

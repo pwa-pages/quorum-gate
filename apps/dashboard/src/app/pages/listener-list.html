@@ -43,7 +43,7 @@
           >
             {{ listener.name }}
           </button>
-          <span class="cell-detail">/{{ listener.blockchain === 'ergo' ? 'ergo' : 'rpc' }}/{{ listener.slug }}</span>
+          <span class="cell-detail">/{{ listener.blockchain === 'ergo' ? 'rest' : 'rpc' }}/{{ listener.slug }}</span>
         </td>
         <td>
           <span class="status" [class.online]="listener.enabled"

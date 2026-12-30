@@ -113,6 +113,12 @@ test('dashboard serves SPA routes and proxies API requests and failures', async 
     ).status,
     404,
   );
+  for (const path of ['/rest/missing/info', '/ergo/missing/info']) {
+    assert.equal(
+      (await fetch(`${address}${path}`, { headers: { accept: 'text/html' } })).status,
+      404,
+    );
+  }
 
   const response = await fetch(`${address}/api/listeners?test=1`, {
     method: 'POST',

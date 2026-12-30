@@ -1,4 +1,6 @@
 import { fakeAsync, TestBed, tick } from '@angular/core/testing';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { of, Subject } from 'rxjs';
 
 import { GatewayApi } from '../gateway-api';
@@ -19,6 +21,89 @@ describe('playground discovery controls', () => {
 
   afterEach(() => {
     Reflect.deleteProperty(globalThis, 'structuredClone');
+  });
+
+  it('distinguishes differences and accepted or rejected consensus by color', () => {
+    const style = document.createElement('style');
+    style.textContent = readFileSync(join(__dirname, 'playground.scss'), 'utf8');
+    document.head.appendChild(style);
+    const table = document.createElement('table');
+    table.className = 'test-table';
+    table.innerHTML = `<tbody><tr><td>
+      <span class="result-status comparison-status" data-status="json-differences">JSON differences</span>
+      <small class="result-status consensus-status" data-status="rejected">Consensus: rejected</small>
+      <small>Previous request</small>
+    </td></tr></tbody>`;
+    document.body.appendChild(table);
+    try {
+      const comparison = table.querySelector('.comparison-status') as HTMLElement;
+      const consensus = table.querySelector('.consensus-status') as HTMLElement;
+      expect(getComputedStyle(comparison).color).toBe('rgb(146, 64, 14)');
+      comparison.dataset['consensus'] = 'rejected';
+      expect(getComputedStyle(comparison).color).toBe('rgb(159, 18, 57)');
+      expect(getComputedStyle(consensus).color).toBe('rgb(159, 18, 57)');
+      comparison.dataset['consensus'] = 'accepted';
+      expect(getComputedStyle(comparison).color).toBe('rgb(22, 101, 52)');
+      consensus.dataset['status'] = 'accepted';
+      expect(getComputedStyle(consensus).color).toBe('rgb(22, 101, 52)');
+      expect(getComputedStyle(table.querySelector('small:not(.result-status)') as HTMLElement).color)
+        .toBe('rgb(75, 85, 99)');
+    } finally {
+      table.remove();
+      style.remove();
+    }
+  });
+
+  it.each(['ergo', 'bsc'])('selects and clears all %s requests even when filtered', (blockchain) => {
+    const cases: PlaygroundTestCase[] = ['info', 'blocks'].map((id) => ({
+      id, method: `GET /${id}`, name: id, description: '', category: 'historical',
+      request: { jsonrpc: '2.0', id, method: `GET /${id}`, params: [] },
+    }));
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [{
+        provide: GatewayApi,
+        useValue: {
+          listeners: () => of([{
+            id: blockchain, slug: blockchain, name: blockchain, blockchain, quorum: 1,
+            endpoints: [{ id: 'node', name: 'Node', enabled: true }],
+          }]),
+          developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }),
+          playgroundCatalogue: () => of({ testCases: cases }),
+        },
+      }],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const checkbox = fixture.nativeElement.querySelector(
+      'thead input[aria-label="Select all operations"]',
+    ) as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+    component.selectListener(blockchain);
+    component.session.search.set('info');
+    fixture.detectChanges();
+    expect(checkbox.disabled).toBe(false);
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.indeterminate).toBe(false);
+    checkbox.click();
+    fixture.detectChanges();
+    expect(component.session.testCases().every((item) => !item.selected)).toBe(true);
+    expect(checkbox.checked).toBe(false);
+    checkbox.click();
+    fixture.detectChanges();
+    expect(component.session.testCases().every((item) => item.selected)).toBe(true);
+    const operationCheckbox = fixture.nativeElement.querySelector(
+      'tbody .test-row input[type="checkbox"]',
+    ) as HTMLInputElement;
+    operationCheckbox.click();
+    fixture.detectChanges();
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.indeterminate).toBe(true);
+    checkbox.click();
+    fixture.detectChanges();
+    expect(component.session.testCases().every((item) => item.selected)).toBe(true);
+    expect(checkbox.indeterminate).toBe(false);
   });
 
   it('executes all Ergo requests, including examples that may need editing', () => {
@@ -85,6 +170,74 @@ describe('playground discovery controls', () => {
         expect.objectContaining({ id: 'info' }),
       ],
     }));
+  });
+
+  it('copies Ergo REST curl commands with path, query and body', () => {
+    const request = {
+      jsonrpc: '2.0' as const, id: 'example',
+      method: 'POST /blockchain/box/byAddress',
+      restOperationId: 'getBoxesByAddress',
+      pathParameters: {}, queryParameters: { offset: '0', limit: '5' },
+      body: '"address\'s"',
+    };
+    const testCase: PlaygroundTestCase = {
+      id: 'example', method: request.method, name: 'Example',
+      description: '', category: 'historical', request,
+    };
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [{
+        provide: GatewayApi,
+        useValue: {
+          listeners: () => of([{
+            id: 'ergo', slug: 'ergo', name: 'Ergo', blockchain: 'ergo', quorum: 1,
+            endpoints: [{ id: 'node', name: 'Node', enabled: true }],
+          }, {
+            id: 'bsc', slug: 'bsc', name: 'BSC', blockchain: 'bsc', quorum: 1,
+            endpoints: [{ id: 'node', name: 'Node', enabled: true }],
+          }]),
+          developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }),
+          playgroundCatalogue: () => of({ testCases: [testCase] }),
+        },
+      }],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    component.selectListener('ergo');
+    const copy = jest.spyOn(component, 'copy').mockImplementation(() => undefined);
+    const generated = component.session.testCases()[0];
+    component.copyCurl(generated);
+    expect(copy).toHaveBeenCalledWith(
+      `curl --request POST --header 'content-type: application/json' --data-raw '"address'\\''s"' '${location.origin}/rest/ergo/blockchain/box/byAddress?offset=0&limit=5'`,
+    );
+    generated.method = 'GET /blocks/{id}';
+    generated.request.pathParameters = { id: 'aa bb' };
+    generated.request.queryParameters = { offset: '0' };
+    generated.request.body = undefined;
+    component.copyCurl(generated);
+    expect(copy).toHaveBeenLastCalledWith(
+      `curl --request GET '${location.origin}/rest/ergo/blocks/aa%20bb?offset=0'`,
+    );
+    generated.method = 'HEAD /transactions/unconfirmed/{txId}';
+    generated.request.pathParameters = { txId: 'aa bb' };
+    generated.request.queryParameters = {};
+    generated.request.body = undefined;
+    component.copyCurl(generated);
+    expect(copy).toHaveBeenLastCalledWith(
+      `curl --head '${location.origin}/rest/ergo/transactions/unconfirmed/aa%20bb'`,
+    );
+    generated.request.pathParameters = {};
+    component.copyCurl(generated);
+    expect(component.statusMessage).toBe('Provide all REST path parameters before copying curl');
+    expect(copy).toHaveBeenCalledTimes(3);
+
+    component.selectListener('bsc');
+    const bscCase = component.session.testCases()[0];
+    component.copyCurl(bscCase);
+    expect(copy).toHaveBeenLastCalledWith(
+      `curl --request POST --header 'content-type: application/json' --data '${component.requestJson(bscCase).replace(/'/g, `'\\''`)}' '/rpc/bsc'`,
+    );
   });
 
   it('uses REST labels and only selects enabled Ergo endpoints', () => {
@@ -352,6 +505,9 @@ describe('playground consensus evaluation', () => {
       '.test-row .consensus-status',
     );
     expect(comparison?.dataset['status']).toBe('json-differences');
+    expect(comparison?.dataset['consensus']).toBe('rejected');
+    expect(fixture.nativeElement.querySelector('.comparison-summary .comparison-status')?.dataset.consensus)
+      .toBe('rejected');
     expect(consensus?.dataset['status']).toBe('rejected');
     expect(
       fixture.nativeElement.querySelector(
@@ -370,12 +526,20 @@ describe('playground consensus evaluation', () => {
       '.test-row .consensus-status',
     );
     expect(comparison?.dataset['status']).toBe('json-differences');
+    expect(comparison?.dataset['consensus']).toBe('accepted');
+    expect(fixture.nativeElement.querySelector('.comparison-summary .comparison-status')?.dataset.consensus)
+      .toBe('accepted');
     expect(consensus?.dataset['status']).toBe('accepted');
     expect(
       fixture.nativeElement.querySelector(
         '.consensus-summary .consensus-status',
       )?.dataset.status,
     ).toBe('accepted');
+    component.session.evaluationQuorum.set(1);
+    fixture.detectChanges();
+    comparison = fixture.nativeElement.querySelector('.test-row .comparison-status');
+    expect(comparison?.hasAttribute('data-consensus')).toBe(false);
+    component.session.evaluationQuorum.set(2);
     expect(execute).not.toHaveBeenCalled();
 
     const download = jest

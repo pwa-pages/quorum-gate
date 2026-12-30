@@ -92,7 +92,7 @@ export class ListenerList extends PageState {
   protected async copyUrl(listener: ListenerSummary): Promise<void> {
     try {
       await navigator.clipboard.writeText(
-        `${location.origin}/${listener.blockchain === 'ergo' ? 'ergo' : 'rpc'}/${listener.slug}`,
+        `${location.origin}/${listener.blockchain === 'ergo' ? 'rest' : 'rpc'}/${listener.slug}`,
       );
     } catch (error) {
       this.error.set(errorMessage(error));

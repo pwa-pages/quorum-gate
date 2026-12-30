@@ -133,6 +133,40 @@ describe('routed dashboard', () => {
     harness.detectChanges();
   }
 
+  it('displays and copies protocol-specific listener URLs', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    api.listeners.mockReturnValue(of([
+      { ...listener('ergo'), blockchain: 'ergo' },
+      listener('bsc'),
+    ]));
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const element = start('/');
+      expect(element.textContent).toContain('/rest/ergo');
+      expect(element.textContent).toContain('/rpc/bsc');
+      click(element, 'Copy REST URL');
+      click(element, 'Copy RPC URL');
+      expect(writeText).toHaveBeenCalledWith(`${location.origin}/rest/ergo`);
+      expect(writeText).toHaveBeenCalledWith(`${location.origin}/rpc/bsc`);
+      navigate('/listeners/ergo');
+      expect(harness.routeNativeElement?.textContent).toContain(`${location.origin}/rest/ergo`);
+      navigate('/listeners/bsc');
+      expect(harness.routeNativeElement?.textContent).toContain(`${location.origin}/rpc/bsc`);
+      harness.fixture.destroy();
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(navigator, 'clipboard', descriptor);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  }));
+
   it('pages history once, preserves older results during refresh, and resets filters', fakeAsync(() => {
     sessionStorage.setItem('quorumgate-api-token', 'test-token');
     const record = (id: number) => ({

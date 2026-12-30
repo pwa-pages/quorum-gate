@@ -2,6 +2,7 @@ import type {
   ExecutionResult,
   PlaygroundDiscovery,
   PlaygroundTestCase,
+  ProductionTestResult,
 } from './playground-session';
 import { compactAnalysisExport } from './analysis-export-compaction';
 import {
@@ -113,7 +114,33 @@ export interface AnalysisExportContext {
   testCases: PlaygroundTestCase[];
   latest: (testCaseId: string) => ExecutionResult | undefined;
   productionSupport?: unknown;
-  latestProduction?: (testCaseId: string) => Record<string, unknown> | undefined;
+  latestProduction?: (testCaseId: string) => ProductionTestResult | undefined;
+}
+
+function productionAnalysis(test?: ProductionTestResult) {
+  if (!test) {return null;}
+  return {
+    status: test.status,
+    request: test.request,
+    executionTimestamp: test.executionTimestamp,
+    httpStatus: test.httpStatus,
+    durationMs: test.durationMs,
+    responseSize: test.responseSize,
+    jsonRpcError: test.jsonRpcError,
+    transportError: test.transportError,
+    listener: test.listener,
+    analysis: test.analysis ?? null,
+    ...(test.listener.blockchain === 'ergo' && test.status === 'rejected' &&
+      test.httpStatus === 502 && test.rawResponse
+      ? {
+          responsePreview: test.rawResponse.slice(0, HTTP_ERROR_BODY_LIMIT),
+          responsePreviewTruncated: test.rawResponse.length > HTTP_ERROR_BODY_LIMIT,
+        }
+      : {}),
+    compactResult: test.jsonRpcResponse === undefined
+      ? null
+      : { type: test.jsonRpcResponse === null ? 'null' : typeof test.jsonRpcResponse },
+  };
 }
 
 export function buildAnalysisExport(
@@ -137,6 +164,21 @@ export function buildAnalysisExport(
   }));
 
   const methods = new Map<string, unknown[]>();
+  for (const testCase of context.testCases) {
+    if (context.latest(testCase.id)) {continue;}
+    const production = productionAnalysis(context.latestProduction?.(testCase.id));
+    if (!production) {continue;}
+    const cases = methods.get(testCase.method) ?? [];
+    cases.push({
+      id: testCase.id,
+      name: testCase.name,
+      description: testCase.description,
+      rpcMethod: testCase.method,
+      execution: null,
+      productionTest: production,
+    });
+    methods.set(testCase.method, cases);
+  }
   let successCount = 0;
   let failureCount = 0;
   let identicalCount = 0;
@@ -283,29 +325,7 @@ export function buildAnalysisExport(
           | { methods?: Array<{ method: string; status: string; variants: number }> }
           | undefined)?.methods?.find((item) => item.method === testCase.method)
           ?.status ?? 'unknown',
-      productionTest: (() => {
-        const test = context.latestProduction?.(testCase.id);
-        if (!test) {
-          return null;
-        }
-        return {
-          status: test['status'],
-          executionTimestamp: test['executionTimestamp'],
-          httpStatus: test['httpStatus'],
-          durationMs: test['durationMs'],
-          responseSize: test['responseSize'],
-          jsonRpcError: test['jsonRpcError'],
-          transportError: test['transportError'],
-          listener: test['listener'],
-          compactResult: test['jsonRpcResponse'] === undefined
-            ? null
-            : {
-                type: test['jsonRpcResponse'] === null
-                  ? 'null'
-                  : typeof test['jsonRpcResponse'],
-              },
-        };
-      })(),
+      productionTest: productionAnalysis(context.latestProduction?.(testCase.id)),
     };
 
     const methodCases = methods.get(testCase.method) ?? [];
@@ -335,6 +355,9 @@ export function buildAnalysisExport(
     methods: methodsReport,
     summary: {
       executedTestCases: executed.length,
+      productionTestCases: context.testCases.filter(
+        (testCase) => context.latestProduction?.(testCase.id) !== undefined,
+      ).length,
       providerSuccessfulResponses: successCount,
       providerFailedResponses: failureCount,
       identicalResponseCounts: identicalCount,

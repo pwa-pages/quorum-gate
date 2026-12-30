@@ -530,6 +530,11 @@ export class Playground implements OnInit {
     };
   }
 
+  comparisonConsensusState(result: ExecutionResult): 'accepted' | 'rejected' | null {
+    const evaluation = this.consensus(result);
+    return evaluation?.status === 'evaluated' ? evaluation.state : null;
+  }
+
   providerName(result: ExecutionResult, providerId: string): string {
     return (
       result.selectedProviders.find((provider) => provider.id === providerId)
@@ -596,6 +601,21 @@ export class Playground implements OnInit {
 
   toggleTestCase(testCase: PlaygroundTestCase): void {
     testCase.selected = !testCase.selected;
+  }
+
+  hasSelectedTestCases(): boolean {
+    return this.session.testCases().some((testCase) => testCase.selected);
+  }
+
+  allTestCasesSelected(): boolean {
+    const testCases = this.session.testCases();
+    return testCases.length > 0 && testCases.every((testCase) => testCase.selected);
+  }
+
+  setAllTestCasesSelected(selected: boolean): void {
+    this.session.testCases.update((testCases) =>
+      testCases.map((testCase) => ({ ...testCase, selected })),
+    );
   }
 
   differenceValue(
@@ -820,8 +840,7 @@ export class Playground implements OnInit {
       testCases,
       latest: (testCaseId) => this.latest(testCaseId),
       productionSupport: this.session.productionSupport() ?? undefined,
-      latestProduction: (testCaseId) =>
-        this.latestProduction(testCaseId) as Record<string, unknown> | undefined,
+      latestProduction: (testCaseId) => this.latestProduction(testCaseId),
     });
     this.download(
       'quorumgate-playground-analysis.json',
@@ -891,6 +910,43 @@ export class Playground implements OnInit {
 
   copyCurl(testCase: PlaygroundTestCase): void {
     const listener = this.currentListener();
+    if (listener?.blockchain === 'ergo') {
+      if (this.session.requestValidationErrors()[testCase.id]) {
+        this.statusMessage = 'Fix the request JSON before copying curl';
+        return;
+      }
+      const request = testCase.request;
+      const match = /^(GET|HEAD|POST) (\/\S+)$/.exec(testCase.method);
+      if (
+        !match ||
+        request.restOperationId !== testCase.originalRequest?.restOperationId
+      ) {
+        this.statusMessage = 'Unable to construct curl for this REST operation';
+        return;
+      }
+      let missingParameter = false;
+      const path = match[2].replace(/\{([^}]+)\}/g, (_placeholder, name: string) => {
+        const value = request.pathParameters?.[name];
+        if (typeof value !== 'string' || value.length === 0) {
+          missingParameter = true;
+          return '';
+        }
+        return encodeURIComponent(value);
+      });
+      if (missingParameter) {
+        this.statusMessage = 'Provide all REST path parameters before copying curl';
+        return;
+      }
+      const query = new URLSearchParams(request.queryParameters ?? {}).toString();
+      const url = `${location.origin}/rest/${encodeURIComponent(listener.slug)}${path}${query ? `?${query}` : ''}`;
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const method = match[1] === 'HEAD' ? '--head' : `--request ${match[1]}`;
+      const body = typeof request.body === 'string'
+        ? ` --header 'content-type: application/json' --data-raw ${quote(request.body)}`
+        : '';
+      this.copy(`curl ${method}${body} ${quote(url)}`);
+      return;
+    }
     const url = listener ? `/rpc/${listener.slug}` : '/rpc/selected-listener';
     const command = `curl --request POST --header 'content-type: application/json' --data '${this.requestJson(testCase).replace(/'/g, `'\\''`)}' '${url}'`;
     this.copy(command);

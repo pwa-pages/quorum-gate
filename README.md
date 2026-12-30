@@ -1,6 +1,6 @@
 # QuorumGate
 
-QuorumGate is a lightweight, self-hosted JSON-RPC gateway. Its BSC handler
+QuorumGate is a lightweight, self-hosted blockchain API gateway. Its BSC handler
 forwards approved read-only methods to all enabled endpoints, groups their
 validated responses, and returns an original response from a group only when
 the configured quorum agrees. It is not a full node or a cryptographically
@@ -17,16 +17,16 @@ see [QuorumGate and Rosen Bridge](./ROSEN_BRIDGE.md).
 
 ## Architecture
 
-- `apps/gateway`: one Fastify server for `/rpc/:listenerSlug`, the management
-  REST API, and production dashboard assets.
+- `apps/gateway`: one Fastify server for `/rpc/:listenerSlug`,
+  `/rest/:listenerSlug/*`, the management REST API, and production dashboard assets.
 - `apps/dashboard`: Angular management dashboard; it uses relative `/api`
   requests and polls monitoring data.
 - `libs/shared-types`: DTOs shared between the browser and server.
 - `libs/core`: strict JSON tree/path utilities, deterministic comparison and
   infrastructure-independent quorum decisions.
 - `libs/blockchain`: blockchain-independent JSON-RPC contracts and handler registry.
-- `libs/blockchain-bsc`: the BSC JSON-RPC handler. BSC is the only supported
-  blockchain.
+- `libs/blockchain-bsc`: the BSC JSON-RPC handler.
+- `libs/blockchain-ergo`: the Ergo REST operation catalogue and handler.
 - `apps/gateway/src/app/repository.ts`: prepared SQLite statements and a
   versioned migration, using Node's built-in `node:sqlite` module.
 
@@ -241,8 +241,16 @@ raw provider response strings, request metadata, discovery metadata, durations,
 HTTP statuses and incomplete-response indicators. Provider credentials and URLs
 are not included. Exports also include the current consensus evaluation and
 the available per-quorum decisions.
+Production test details and analysis exports include provider statuses and
+agreement groups from the actual production request, even without a separate
+Playground comparison. Production analysis does not include provider response
+bodies; failure diagnostics in listener history remain controlled by the
+listener's diagnostic response setting.
 
-The listener URL is `/rpc/<slug>` on the same HTTP port as the management API.
+The BSC listener URL is `/rpc/<slug>` and the Ergo listener URL is
+`/rest/<slug>` on the same HTTP port as the management API. For example, an
+Ergo listener with slug `ergo` exposes `/rest/ergo/info`. The previous
+`/ergo/<slug>` route is no longer supported; update client URLs accordingly.
 `GET /api/metrics` reports process-lifetime event-loop utilization, sampled
 event-loop delay (20 ms resolution), RPC HTTP request counts and durations, and
 monitoring fields including in-memory eviction and persistence queue metrics.
@@ -261,7 +269,7 @@ the number of entries in a batch; empty or oversized batches are rejected.
 Entries are verified independently and share the listener deadline and global
 upstream concurrency limit. Notifications are processed without a response;
 notification-only batches receive HTTP 204.
-Only BSC is currently supported. The BSC handler is selected by the listener's
+The BSC handler is selected by the listener's
 `blockchain` identifier; endpoint selection and request parameters are never
 rewritten. Its approved methods are:
 

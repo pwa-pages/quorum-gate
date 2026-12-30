@@ -219,13 +219,21 @@
 
 .result-status[data-status='identical'],
 .result-status[data-status='identical-after-normalization'],
-.comparison-status[data-status='json-differences'],
 .consensus-status[data-status='accepted'] {
   color: #166534;
 }
 
+.comparison-status[data-status='json-differences'],
 .result-status[data-status='insufficient-responses'] {
   color: #92400e;
+}
+
+.comparison-status[data-status='json-differences'][data-consensus='accepted'] {
+  color: #166534;
+}
+
+.comparison-status[data-status='json-differences'][data-consensus='rejected'] {
+  color: #9f1239;
 }
 
 .result-status[data-status='no-successful-responses'],
@@ -238,9 +246,12 @@
 
 .test-table td small {
   display: block;
+  margin-top: 4px;
+}
+
+.test-table td small:not(.result-status) {
   font-weight: 400;
   color: #4b5563;
-  margin-top: 4px;
 }
 
 .detail-row td {

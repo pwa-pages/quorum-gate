@@ -1,5 +1,5 @@
 import { buildAnalysisExport } from './analysis-export';
-import type { ExecutionResult, PlaygroundTestCase } from './playground-session';
+import type { ExecutionResult, PlaygroundTestCase, ProductionTestResult } from './playground-session';
 
 function testCase(): PlaygroundTestCase {
   return {
@@ -63,6 +63,44 @@ function result(overrides: Partial<ExecutionResult> = {}): ExecutionResult {
 }
 
 describe('RPC analysis export', () => {
+  it('exports production-only analysis and the client error without inventing comparison results', () => {
+    const test = testCase();
+    const production: ProductionTestResult = {
+      executionId: 'production', testCaseId: test.id, request: test.request,
+      listener: { id: 'l', slug: 'l', name: 'Listener', blockchain: 'ergo', quorum: 2, enabledProviderCount: 2, timeoutMs: 1000 },
+      executionTimestamp: '2026-01-01T00:00:00Z', status: 'rejected',
+      httpStatus: 502, durationMs: 20, responseSize: 41,
+      rawResponse: '{"error":"Quorum verification failed"}',
+      analysis: {
+        groups: [{ endpointIds: ['a'], count: 1 }, { endpointIds: ['b'], count: 1 }],
+        providers: [
+          { endpointId: 'a', endpointName: 'A', status: 'valid', httpStatus: 200 },
+          { endpointId: 'b', endpointName: 'B', status: 'valid', httpStatus: 200 },
+        ],
+      },
+    };
+    const report = buildAnalysisExport({
+      blockchain: 'ergo', discovery: null, quorum: 2, providers: [],
+      testCases: [test], latest: () => undefined, latestProduction: () => production,
+    });
+    const entry = (report['methods'] as Record<string, Array<Record<string, unknown>>>)[test.method][0];
+    expect(entry).toMatchObject({
+      id: test.id, execution: null,
+      productionTest: {
+        status: 'rejected', request: test.request, analysis: production.analysis,
+        responsePreview: production.rawResponse, responsePreviewTruncated: false,
+      },
+    });
+    expect(entry['comparison']).toBeUndefined();
+    expect(report['summary']).toMatchObject({ executedTestCases: 0, productionTestCases: 1 });
+    const regular = buildAnalysisExport({
+      blockchain: 'ergo', discovery: null, quorum: 2, providers: [],
+      testCases: [test], latest: () => result(), latestProduction: () => production,
+    });
+    const regularEntry = (regular['methods'] as Record<string, Array<Record<string, unknown>>>)[test.method][0];
+    expect(regularEntry['productionTest']).toMatchObject({ analysis: production.analysis });
+  });
+
   it('includes bounded HTTP error details without including successful response bodies', () => {
     const ergoError =
       '{"error":400,"reason":"bad.request","detail":"Wrong modifierId format"}';

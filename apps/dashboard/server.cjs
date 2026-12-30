@@ -136,6 +136,10 @@ function createDashboardServer({ gatewayUrl, browserPath, logger = true }) {
       request.headers.accept?.includes('text/html') &&
       pathname !== '/rpc' &&
       !pathname.startsWith('/rpc/') &&
+      pathname !== '/rest' &&
+      !pathname.startsWith('/rest/') &&
+      pathname !== '/ergo' &&
+      !pathname.startsWith('/ergo/') &&
       !extname(pathname)
     ) {
       return reply.sendFile('index.html');
