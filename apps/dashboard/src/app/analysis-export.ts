@@ -13,6 +13,7 @@ import {
 
 const VALUE_LIMIT = 160;
 const DIFFERENCE_LIMIT = 100;
+const HTTP_ERROR_BODY_LIMIT = 2048;
 
 function serializedValueType(value: string): string {
   try {
@@ -50,12 +51,23 @@ function compactDifference(difference: {
   return { path: difference.path, providers: values };
 }
 
-function comparisonDocument(comparison: ExecutionResult['rawDifferences']) {
+function comparisonDocument(
+  comparison: ExecutionResult['rawDifferences'],
+  comparedResponses: number,
+) {
   const differences = comparison.differences
     .slice(0, DIFFERENCE_LIMIT)
     .map(compactDifference);
+  let status = 'identical';
+  if (comparedResponses < 2) {
+    status = 'insufficient-responses';
+  } else if (comparison.differences.length > 0) {
+    status = 'differences';
+  } else if (comparison.truncated) {
+    status = 'incomplete';
+  }
   return {
-    status: comparison.differences.length === 0 ? 'identical' : 'differences',
+    status,
     totalDifferences: comparison.differences.length,
     representedDifferences: differences.length,
     truncated:
@@ -183,6 +195,16 @@ export function buildAnalysisExport(
           ? { httpStatus: outcome.httpStatus }
           : {}),
         ...(jsonRpcError ? { jsonRpcError } : {}),
+        ...(outcome.status === 'http-error' && outcome.rawResponse
+          ? {
+              httpError: {
+                bodyPreview: outcome.rawResponse.slice(0, HTTP_ERROR_BODY_LIMIT),
+                truncated:
+                  outcome.incomplete ||
+                  outcome.rawResponse.length > HTTP_ERROR_BODY_LIMIT,
+              },
+            }
+          : {}),
         ...(outcome.transportError
           ? { transportError: outcome.transportError }
           : {}),
@@ -192,10 +214,20 @@ export function buildAnalysisExport(
       };
     });
 
-    const rawComparison = comparisonDocument(result.rawDifferences);
+    const rawComparison = comparisonDocument(
+      result.rawDifferences,
+      result.comparedResponseCount,
+    );
     const normalizedComparison = comparisonDocument(
       result.normalizedDifferences,
+      result.comparedResponseCount,
     );
+    const ergoGroups =
+      context.blockchain === 'ergo' && consensus?.status === 'evaluated'
+        ? consensus.decisions[0]?.groups.map((group) => ({
+            providerIds: [...group.endpointIds].sort(),
+          }))
+        : undefined;
     const consensusExport =
       consensus?.status === 'evaluated'
         ? {
@@ -232,12 +264,12 @@ export function buildAnalysisExport(
         raw: {
           ...rawComparison,
           comparedResponses: result.comparedResponseCount,
-          agreementGroups: agreementGroups(result, false),
+          agreementGroups: ergoGroups ?? agreementGroups(result, false),
         },
         normalized: {
           ...normalizedComparison,
           comparedResponses: result.comparedResponseCount,
-          agreementGroups: agreementGroups(result, true),
+          agreementGroups: ergoGroups ?? agreementGroups(result, true),
           appliedNormalizationRules: result.normalizationRules,
           resolvedDifferences: result.resolvedDifferences
             .slice(0, DIFFERENCE_LIMIT)
@@ -263,6 +295,7 @@ export function buildAnalysisExport(
           durationMs: test['durationMs'],
           responseSize: test['responseSize'],
           jsonRpcError: test['jsonRpcError'],
+          transportError: test['transportError'],
           listener: test['listener'],
           compactResult: test['jsonRpcResponse'] === undefined
             ? null

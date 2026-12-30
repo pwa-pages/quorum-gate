@@ -184,6 +184,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
           'quorum',
           'timeoutMs',
           'diagnosticResponses',
+          'submissionProviderId',
           'endpoints',
         ],
         label,
@@ -194,7 +195,14 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
         }
         assertConfigurationKeys(
           endpoint,
-          ['id', 'name', 'url', 'enabled', 'authentication'],
+          [
+            'id',
+            'name',
+            'url',
+            'enabled',
+            'transactionSubmissionEnabled',
+            'authentication',
+          ],
           `${label} endpoint`,
         );
         if (endpoint.authentication !== undefined) {

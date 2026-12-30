@@ -7,7 +7,7 @@
   <section class="listener-management">
     <nav class="breadcrumbs" aria-label="Breadcrumb">
       <button type="button" class="text-button" (click)="showListenerList()">
-        RPC listeners
+        Listeners
       </button>
       <span aria-hidden="true">/</span>
       <span aria-current="page">{{ listener.name }}</span>
@@ -66,7 +66,7 @@
     }
     <div class="section-heading endpoint-heading">
       <div>
-        <h3>Upstream RPC endpoints</h3>
+        <h3>Upstream {{ listener.blockchain === 'ergo' ? 'REST' : 'RPC' }} endpoints</h3>
         <p class="muted section-description">
           All enabled endpoints participate equally in quorum verification.
         </p>
@@ -75,7 +75,7 @@
         type="button"
         class="button"
         (click)="openEndpointEditor(listener)"
-        title="Add an upstream RPC endpoint"
+        title="Add an upstream endpoint"
       >
         <svg lucidePlus aria-hidden="true"></svg> Add endpoint
       </button>

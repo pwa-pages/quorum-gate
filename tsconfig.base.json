@@ -18,6 +18,7 @@
       "@quorum-gate/core": ["./libs/core/src/index.ts"],
       "@quorum-gate/shared-types": ["./libs/shared-types/src/index.ts"],
       "@quorum-gate/blockchain-bsc": ["./libs/blockchain-bsc/src/index.ts"],
+      "@quorum-gate/blockchain-ergo": ["./libs/blockchain-ergo/src/index.ts"],
       "@quorum-gate/blockchain": ["./libs/blockchain/src/index.ts"]
     }
   },

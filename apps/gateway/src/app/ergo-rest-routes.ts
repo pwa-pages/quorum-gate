@@ -1,0 +1,516 @@
+import { performance } from 'node:perf_hooks';
+import type { FastifyInstance } from 'fastify';
+
+import { canonicalLosslessJson, isValidQuorum, verifyQuorum } from '@quorum-gate/core';
+import { parseTree } from 'jsonc-parser';
+import { ERGO_API_OPERATIONS, findErgoApiOperation, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
+import type { RpcListener, UpstreamEndpoint } from '@quorum-gate/shared-types';
+
+import type { GatewayConfig } from './config';
+import { createDiagnostics, type ProviderOutcome } from './diagnostics';
+import { isRecord } from './errors';
+import type { MonitoringStoreApi } from './monitoring-store';
+import type { RpcVerificationService } from './rpc-verification';
+import type { UpstreamSemaphore } from './upstream-semaphore';
+
+export interface ErgoRestRouteContext {
+  app: FastifyInstance;
+  config: GatewayConfig;
+  listeners: Map<string, RpcListener>;
+  semaphore: UpstreamSemaphore;
+  verification: RpcVerificationService;
+  monitoringStore: MonitoringStoreApi;
+}
+
+export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
+  const { app, config, listeners, semaphore, verification, monitoringStore } = ctx;
+  const submissionCursors = new Map<string, number>();
+  app.route<{
+    Params: { listenerSlug: string; '*': string };
+    Querystring: Record<string, unknown>;
+  }>({
+    method: ['GET', 'POST', 'HEAD'],
+    url: '/ergo/:listenerSlug/*',
+    handler: async (request, reply) => {
+      const listener = [...listeners.values()].find((item) => item.slug === request.params.listenerSlug);
+      if (!listener || !listener.enabled || listener.blockchain !== 'ergo') {
+        return reply.code(404).send({ error: 'Ergo REST listener not found or disabled' });
+      }
+
+      const pathSegments = decodePathSegments(request.params['*'] ?? '');
+      if (!pathSegments) {
+        return reply.code(400).send({ error: 'Invalid Ergo endpoint path' });
+      }
+      const path = `/${pathSegments.join('/')}`;
+      const operation = findErgoApiOperation(request.method, path);
+      if (!operation) {
+        return reply.code(404).send({ error: 'Ergo operation is not supported' });
+      }
+
+      const pathValues = pathParameters(operation, pathSegments);
+      if (!pathValues) {
+        return reply.code(400).send({ error: 'Invalid Ergo path parameters' });
+      }
+      const query = buildQuery(operation, request.query);
+      if (!query) {
+        return reply.code(400).send({ error: 'Invalid Ergo query parameters' });
+      }
+      const rawBody = typeof request.body === 'string' ? request.body : undefined;
+      if (!validateBody(operation, rawBody, request.headers['content-type'])) {
+        return reply.code(400).send({ error: 'Invalid Ergo request body' });
+      }
+
+      const upstreamPath = buildUpstreamPath(operation, pathValues);
+      if (!upstreamPath) {
+        return reply.code(400).send({ error: 'Invalid Ergo path parameters' });
+      }
+      const started = performance.now();
+      const timeoutMs = listener.timeoutMs;
+      const maxResponseBytes = config.maxResponseBytes;
+      if (operation.executionMode === 'forward') {
+        const submissionProviders = listener.endpoints.filter(
+          (endpoint) =>
+            endpoint.enabled && endpoint.transactionSubmissionEnabled === true,
+        );
+        if (submissionProviders.length === 0) {
+          return reply.code(409).send({
+            error: 'No enabled Ergo endpoint allows signed transaction submission',
+          });
+        }
+        const cursor = submissionCursors.get(listener.id) ?? 0;
+        const provider = submissionProviders[cursor % submissionProviders.length];
+        submissionCursors.set(
+          listener.id,
+          (cursor + 1) % submissionProviders.length,
+        );
+        return forwardTransaction(
+          {
+            operation,
+            listener,
+            provider,
+            eligibleProviderCount: submissionProviders.length,
+            upstreamPath,
+            query,
+            body: rawBody ?? '',
+            timeoutMs,
+            maxResponseBytes,
+            started,
+            semaphore,
+            verification,
+            monitoringStore,
+            logger: app.log,
+            allowPrivate: config.managementApi.allowPrivateUpstreams,
+          },
+          reply,
+        );
+      }
+
+      const endpoints = listener.endpoints.filter((endpoint) => endpoint.enabled);
+      if (!isValidQuorum(listener.quorum, endpoints.length)) {
+        return reply.code(400).send({ error: 'Invalid quorum configuration' });
+      }
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(new Error('Upstream request timed out')), timeoutMs);
+      const group = Symbol(`ergo-rest-${operation.operationId}`);
+      const outcomes = await Promise.all(
+        endpoints.map(async (endpoint): Promise<ProviderOutcome> => {
+          let queueDurationMs: number | undefined;
+          const providerStartedAt = performance.now();
+          try {
+            const outcome = await semaphore.run(
+              () =>
+                verification.callRestProvider(
+                  endpoint,
+                  {
+                    method: operation.method,
+                    path: upstreamPath,
+                    query,
+                    ...(rawBody === undefined ? {} : { body: rawBody }),
+                  },
+                  Math.max(1, timeoutMs - (performance.now() - started)),
+                  maxResponseBytes,
+                  controller.signal,
+                ),
+              group,
+              controller.signal,
+              (duration) => {
+                queueDurationMs = duration;
+              },
+            );
+            return {
+              ...outcome,
+              ...(queueDurationMs === undefined ? {} : { queueDurationMs }),
+              startedAtMs: providerStartedAt,
+            };
+          } catch (error) {
+            return {
+              endpoint,
+              status: controller.signal.aborted ? 'timed-out' : 'unavailable',
+              error: error instanceof Error ? error.message : String(error),
+              contacted: false,
+              startedAtMs: providerStartedAt,
+              ...(queueDurationMs === undefined ? {} : { queueDurationMs }),
+              totalDurationMs: performance.now() - providerStartedAt,
+            };
+          }
+        }),
+      ).finally(() => clearTimeout(timeout));
+
+      const valid = outcomes.filter(
+        (outcome): outcome is ProviderOutcome & { body: string; normalized: string } =>
+          outcome.status === 'valid' && outcome.body !== undefined && outcome.normalized !== undefined,
+      );
+      const decision = verifyQuorum(
+        valid.map((outcome) => ({
+          endpointId: outcome.endpoint.id,
+          normalized: outcome.normalized,
+          original: outcome,
+        })),
+        listener.quorum,
+        endpoints.length,
+      );
+      const selected = decision.original;
+      const agreeingIds =
+        decision.groups.find((group) => group.endpointIds.length >= listener.quorum)?.endpointIds ?? [];
+      const disagreed = decision.groups.flatMap((group) => group.endpointIds).filter((id) => !agreeingIds.includes(id));
+      const groups = decision.groups.map((group) => ({
+        endpointIds: group.endpointIds,
+        count: group.endpointIds.length,
+      }));
+      const details = {
+        groups,
+        consensus: {
+          strategy: 'rest-structural-quorum',
+          agreement: 'exact' as const,
+          requiredQuorum: listener.quorum,
+          validResponses: valid.length,
+          decision: selected ? ('accepted' as const) : ('rejected' as const),
+          ...(selected ? { selectedEndpoint: selected.endpoint.id } : {}),
+          ...(!selected ? { rejectionReason: 'No matching provider quorum' } : {}),
+        },
+        outcomes: outcomes.map((outcome) => ({
+          endpointId: outcome.endpoint.id,
+          endpointName: outcome.endpoint.name,
+          status:
+            outcome.status === 'valid'
+              ? agreeingIds.includes(outcome.endpoint.id)
+                ? ('matching' as const)
+                : ('disagreeing' as const)
+              : outcome.status === 'invalid'
+                ? ('invalid' as const)
+                : outcome.status,
+        })),
+      };
+      let diagnostics;
+      if (listener.diagnosticResponses !== false && !selected) {
+        diagnostics = createDiagnostics(outcomes, decision.groups, [], rawBody, undefined, details.consensus);
+      }
+      try {
+        monitoringStore.record({
+          listenerId: listener.id,
+          blockchain: listener.blockchain,
+          method: operation.operationId,
+          consensusStrategy: 'rest-structural-quorum',
+          executionMode: 'quorum-verified',
+          quorum: listener.quorum,
+          totalProviders: endpoints.length,
+          agreeingProviders: agreeingIds.length,
+          disagreements: disagreed.length,
+          disagreeingEndpointIds: disagreed,
+          outcome: selected ? 'success' : valid.length < listener.quorum ? 'failed' : 'rejected',
+          errorCode: selected ? null : 502,
+          durationMs: performance.now() - started,
+          providers: outcomes,
+          details,
+          ...(diagnostics ? { diagnostics } : {}),
+          diagnosticsEnabled: listener.diagnosticResponses !== false,
+        });
+      } catch (error) {
+        app.log.warn({ err: error }, 'Ergo REST monitoring event could not be recorded');
+      }
+
+      if (!selected) {
+        return reply.header('x-quorumgate-verification', 'rejected').code(502).type('application/json').send({
+          error: 'Quorum verification failed',
+          required: listener.quorum,
+          agreeing: agreeingIds.length,
+        });
+      }
+      reply.header('x-quorumgate-verification', 'accepted');
+      reply.code(selected.httpStatus ?? 200);
+      if (operation.responseContentType) {
+        reply.type(operation.responseContentType);
+      }
+      return reply.send(selected.body);
+    },
+  });
+}
+
+function decodePathSegments(value: string): string[] | undefined {
+  const segments = value.split('/');
+  const decoded: string[] = [];
+  for (const segment of segments) {
+    let part: string;
+    try {
+      part = decodeURIComponent(segment);
+    } catch {
+      return undefined;
+    }
+    if (!part || part === '.' || part === '..' || /[\\/\u0000-\u001f\u007f]/.test(part)) {
+      return undefined;
+    }
+    decoded.push(part);
+  }
+  return decoded;
+}
+
+function pathParameters(operation: ErgoApiOperation, pathSegments: string[]): Record<string, string> | undefined {
+  const template = operation.path.split('/').filter(Boolean);
+  if (template.length !== pathSegments.length) {
+    return undefined;
+  }
+  const result: Record<string, string> = {};
+  for (const [index, segment] of template.entries()) {
+    if (segment.startsWith('{') && segment.endsWith('}')) {
+      const name = segment.slice(1, -1);
+      const value = pathSegments[index];
+      if (!value || !isValidParameter(operation.pathParameters, name, value)) {
+        return undefined;
+      }
+      result[name] = value;
+    } else if (segment !== pathSegments[index]) {
+      return undefined;
+    }
+  }
+  return result;
+}
+
+function buildUpstreamPath(operation: ErgoApiOperation, values: Record<string, string>): string | undefined {
+  const parts = operation.path.split('/').filter(Boolean);
+  const built: string[] = [];
+  for (const part of parts) {
+    if (part.startsWith('{') && part.endsWith('}')) {
+      const value = values[part.slice(1, -1)];
+      if (value === undefined) {
+        return undefined;
+      }
+      built.push(encodeURIComponent(value));
+    } else {
+      built.push(part);
+    }
+  }
+  return `/${built.join('/')}`;
+}
+
+function buildQuery(operation: ErgoApiOperation, value: unknown): URLSearchParams | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const allowed = new Map(operation.queryParameters.map((parameter) => [parameter.name, parameter]));
+  if (Object.keys(value).some((key) => !allowed.has(key))) {
+    return undefined;
+  }
+  const query = new URLSearchParams();
+  for (const parameter of operation.queryParameters) {
+    const raw = value[parameter.name];
+    if (raw === undefined) {
+      if (parameter.required) {
+        return undefined;
+      }
+      continue;
+    }
+    if (typeof raw !== 'string' || !isValidParameter(operation.queryParameters, parameter.name, raw)) {
+      return undefined;
+    }
+    query.append(parameter.name, raw);
+  }
+  return query;
+}
+
+function isValidParameter(
+  parameters: readonly ErgoApiOperation['pathParameters'][number][],
+  name: string,
+  value: string,
+): boolean {
+  const definition = parameters.find((parameter) => parameter.name === name);
+  if (!definition || value.length === 0) {
+    return false;
+  }
+  if (definition.type === 'integer' || definition.type === 'number') {
+    if (!/^-?(?:0|[1-9]\d*)$/.test(value)) {
+      return false;
+    }
+    if (definition.format === 'int32') {
+      const number = Number(value);
+      return Number.isSafeInteger(number) && number >= -2147483648 && number <= 2147483647;
+    }
+    if (definition.format === 'int64') {
+      try {
+        const integer = BigInt(value);
+        return integer >= BigInt('-9223372036854775808') && integer <= BigInt('9223372036854775807');
+      } catch {
+        return false;
+      }
+    }
+  }
+  if (definition.type === 'boolean') {
+    return value === 'true' || value === 'false';
+  }
+  return !/[\\/\u0000-\u001f\u007f]/.test(value);
+}
+
+function validateBody(
+  operation: ErgoApiOperation,
+  body: string | undefined,
+  contentType: string | string[] | undefined,
+): boolean {
+  if (!operation.requestBody) {
+    return body === undefined || body.length === 0;
+  }
+  if (
+    body === undefined ||
+    (contentType !== undefined &&
+      !(Array.isArray(contentType) ? contentType[0] : contentType)
+        .toLowerCase()
+        .startsWith(operation.requestBody.contentType))
+  ) {
+    return false;
+  }
+  try {
+    canonicalLosslessJson(body);
+    const root = parseTree(body);
+    if (!root) {
+      return false;
+    }
+    if (operation.requestBody.schema === 'string') {
+      return root.type === 'string';
+    }
+    if (operation.requestBody.schema === 'array') {
+      return root.type === 'array';
+    }
+    return root.type === 'object';
+  } catch {
+    return false;
+  }
+}
+
+export function prepareErgoRestRequest(
+  operation: ErgoApiOperation,
+  pathParameterValues: unknown,
+  queryParameterValues: unknown,
+  body: string | undefined,
+  contentType: string | string[] | undefined,
+) {
+  if (!isRecord(pathParameterValues)) {
+    return undefined;
+  }
+  const pathValues: Record<string, string> = {};
+  for (const parameter of operation.pathParameters) {
+    const value = pathParameterValues[parameter.name];
+    if (typeof value !== 'string' || !isValidParameter(operation.pathParameters, parameter.name, value)) {
+      return undefined;
+    }
+    pathValues[parameter.name] = value;
+  }
+  const path = buildUpstreamPath(operation, pathValues);
+  const query = buildQuery(operation, queryParameterValues);
+  if (!path || !query || !validateBody(operation, body, contentType)) {
+    return undefined;
+  }
+  return {
+    method: operation.method,
+    path,
+    query,
+    ...(body === undefined ? {} : { body }),
+  } as const;
+}
+
+async function forwardTransaction(
+  args: {
+    operation: ErgoApiOperation;
+    listener: RpcListener;
+    provider: UpstreamEndpoint;
+    eligibleProviderCount: number;
+    upstreamPath: string;
+    query: URLSearchParams;
+    body: string;
+    timeoutMs: number;
+    maxResponseBytes: number;
+    started: number;
+    semaphore: UpstreamSemaphore;
+    verification: RpcVerificationService;
+    monitoringStore: MonitoringStoreApi;
+    logger: FastifyInstance['log'];
+    allowPrivate: boolean;
+  },
+  reply: import('fastify').FastifyReply,
+) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error('Upstream request timed out')), args.timeoutMs);
+  let outcome: ProviderOutcome;
+  try {
+    outcome = await args.semaphore.run(
+      () =>
+        args.verification.callRestProvider(
+          args.provider,
+          {
+            method: args.operation.method,
+            path: args.upstreamPath,
+            query: args.query,
+            body: args.body,
+            followRedirects: false,
+          },
+          args.timeoutMs,
+          args.maxResponseBytes,
+          controller.signal,
+        ),
+      Symbol('ergo-transaction-submit'),
+      controller.signal,
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+  const success = outcome.status === 'valid' && outcome.body !== undefined;
+  const mode = 'single-provider-forwarded' as const;
+  try {
+    args.monitoringStore.record({
+      listenerId: args.listener.id,
+      blockchain: args.listener.blockchain,
+      method: args.operation.operationId,
+      consensusStrategy: 'single-provider-forward',
+      executionMode: mode,
+      quorum: args.listener.quorum,
+      totalProviders: args.eligibleProviderCount,
+      agreeingProviders: 0,
+      disagreements: 0,
+      disagreeingEndpointIds: [],
+      outcome: success ? 'success' : 'failed',
+      errorCode: success ? null : (outcome.httpStatus ?? 502),
+      durationMs: performance.now() - args.started,
+      providers: [outcome],
+      diagnosticsEnabled: args.listener.diagnosticResponses !== false,
+    });
+  } catch (error) {
+    args.logger.warn({ err: error }, 'Ergo transaction forwarding event could not be recorded');
+  }
+  if (success) {
+    reply.code(outcome.httpStatus ?? 200);
+    reply.header('X-QuorumGate-Execution-Mode', mode);
+    return reply.type(args.operation.responseContentType ?? 'application/json').send(outcome.body);
+  }
+  if (outcome.httpStatus !== undefined) {
+    return reply
+      .code(outcome.httpStatus)
+      .header('X-QuorumGate-Execution-Mode', mode)
+      .type(args.operation.responseContentType ?? 'application/json')
+      .send(outcome.rawBody ?? '');
+  }
+  return reply.code(502).header('X-QuorumGate-Execution-Mode', mode).send({
+    error: 'Transaction submission outcome is ambiguous; check the selected node before retrying.',
+    forwarded: true,
+  });
+}
+
+export function ergoApiCatalogue(): readonly ErgoApiOperation[] {
+  return ERGO_API_OPERATIONS;
+}

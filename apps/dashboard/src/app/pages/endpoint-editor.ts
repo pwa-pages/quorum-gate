@@ -10,7 +10,7 @@ import type {
 } from '@quorum-gate/shared-types';
 import { PageState, errorMessage } from '../page-state';
 
-type AuthType = 'none' | 'bearer' | 'basic';
+type AuthType = 'none' | 'bearer' | 'basic' | 'api-key';
 @Component({
   standalone: true,
   selector: 'app-endpoint-editor',
@@ -36,6 +36,7 @@ export class EndpointEditor extends PageState {
     name: new FormControl('', { nonNullable: true }),
     url: new FormControl('', { nonNullable: true }),
     enabled: new FormControl(false, { nonNullable: true }),
+    transactionSubmissionEnabled: new FormControl(false, { nonNullable: true }),
     authType: new FormControl<AuthType>('none', { nonNullable: true }),
     token: new FormControl('', { nonNullable: true }),
     username: new FormControl('', { nonNullable: true }),
@@ -67,6 +68,8 @@ export class EndpointEditor extends PageState {
           name: this.original?.name ?? '',
           url: this.original?.url ?? '',
           enabled: this.original?.enabled ?? false,
+          transactionSubmissionEnabled:
+            this.original?.transactionSubmissionEnabled ?? false,
           authType: this.original?.authenticationType ?? 'none',
           token: '',
           username: '',
@@ -93,7 +96,16 @@ export class EndpointEditor extends PageState {
     if (this.savingEndpoint()) {return;}
     const listener = this.selectedListener();
     if (!listener || this.routeEndpointMissing()) {return;}
-    const { name, url, enabled, authType, token, username, password } =
+    const {
+      name,
+      url,
+      enabled,
+      transactionSubmissionEnabled,
+      authType,
+      token,
+      username,
+      password,
+    } =
       this.endpointForm.getRawValue();
     const id = this.endpointId();
     const payload: UpstreamEndpoint & { clearAuthentication?: boolean } = {
@@ -102,6 +114,9 @@ export class EndpointEditor extends PageState {
       name,
       url,
       enabled,
+      ...(listener.blockchain === 'ergo'
+        ? { transactionSubmissionEnabled }
+        : {}),
     };
     if (authType === 'bearer') {
       if (token) {payload.authentication = { type: 'bearer', token };}
@@ -118,6 +133,13 @@ export class EndpointEditor extends PageState {
         payload.authentication = { type: 'basic', username, password };
       } else if (this.original?.authenticationType !== 'basic') {
         this.error.set('Enter the basic-auth username and password.');
+        return;
+      }
+    } else if (authType === 'api-key') {
+      if (token) {
+        payload.authentication = { type: 'api-key', token };
+      } else if (this.original?.authenticationType !== 'api-key') {
+        this.error.set('Enter the Ergo API key for this endpoint.');
         return;
       }
     } else if (this.original?.authenticationConfigured)

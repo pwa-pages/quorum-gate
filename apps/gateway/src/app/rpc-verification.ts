@@ -1,12 +1,18 @@
 import { performance } from 'node:perf_hooks';
-import { canonicalJson, type ConsensusStrategy, type ConsensusContext } from '@quorum-gate/core';
+import {
+  canonicalJson,
+  canonicalLosslessJson,
+  type ConsensusStrategy,
+  type ConsensusContext,
+} from '@quorum-gate/core';
 import type { BlockchainRpcHandler, JsonRpcRequest } from '@quorum-gate/blockchain';
 import type { EndpointTestResult, UpstreamEndpoint } from '@quorum-gate/shared-types';
 import type { GatewayConfig } from './config';
-import { postUpstream, UpstreamHttpError } from './upstream';
+import { postUpstream, requestUpstream, UpstreamHttpError } from './upstream';
 import type { UpstreamSemaphore } from './upstream-semaphore';
 import type { ProviderOutcome } from './diagnostics';
 import { errorMessage } from './errors';
+import { parseTree } from 'jsonc-parser';
 
 interface ProviderCall {
   endpoint: UpstreamEndpoint;
@@ -28,6 +34,14 @@ interface ProviderCollection {
   strategy: ConsensusStrategy;
   collectAll?: boolean;
   externalSignal?: AbortSignal;
+}
+
+export interface RestProviderRequest {
+  method: 'GET' | 'POST' | 'HEAD';
+  path: string;
+  query: URLSearchParams;
+  body?: string;
+  followRedirects?: boolean;
 }
 
 export class RpcVerificationService {
@@ -126,6 +140,72 @@ export class RpcVerificationService {
         ...(error instanceof UpstreamHttpError ? { rawBody: error.body } : {}),
         ...(outcomeHttpStatus !== undefined ? { httpStatus: outcomeHttpStatus } : {}),
         status,
+      };
+    }
+  }
+
+  async callRestProvider(
+    endpoint: UpstreamEndpoint,
+    request: RestProviderRequest,
+    timeoutMs: number,
+    maxResponseBytes: number,
+    signal: AbortSignal,
+  ): Promise<ProviderOutcome> {
+    const started = performance.now();
+    let httpStatus: number | undefined;
+    try {
+      const result = await requestUpstream(endpoint, {
+        ...request,
+        timeoutMs,
+        maxResponseBytes,
+        allowPrivate: this.config.managementApi.allowPrivateUpstreams,
+        signal,
+        acceptStatuses: [404],
+        onStatus: (status) => {
+          httpStatus = status;
+        },
+      });
+      signal.throwIfAborted();
+      const validationStarted = performance.now();
+      const canonical = result.body.length
+        ? canonicalLosslessJson(result.body)
+        : '';
+      const validationDurationMs = performance.now() - validationStarted;
+      return {
+        endpoint,
+        body: result.body,
+        normalized: `${result.statusCode}:${canonical}`,
+        latencyMs: performance.now() - started,
+        httpStatus: result.statusCode,
+        httpDurationMs: result.latencyMs,
+        bodyDurationMs: result.latencyMs,
+        validationDurationMs,
+        normalizationDurationMs: 0,
+        totalDurationMs: performance.now() - started,
+        status: 'valid',
+        contacted: true,
+      };
+    } catch (error) {
+      const message = signal.aborted
+        ? errorMessage(signal.reason)
+        : errorMessage(error);
+      let status: ProviderOutcome['status'] = 'unavailable';
+      if (signal.aborted) {
+        status = message.toLowerCase().includes('timed out')
+          ? 'timed-out'
+          : 'cancelled';
+      } else if (error instanceof UpstreamHttpError) {
+        httpStatus = error.statusCode;
+        status = 'invalid';
+      }
+      return {
+        endpoint,
+        error: message,
+        latencyMs: performance.now() - started,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+        ...(error instanceof UpstreamHttpError ? { rawBody: error.body } : {}),
+        status,
+        contacted: true,
       };
     }
   }
@@ -297,6 +377,24 @@ export class RpcVerificationService {
   }
 
   async testEndpoint(endpoint: UpstreamEndpoint, handler: BlockchainRpcHandler): Promise<EndpointTestResult> {
+    if (handler.chainId === 'ergo') {
+      try {
+        const result = await requestUpstream(endpoint, {
+          method: 'GET',
+          path: '/info',
+          timeoutMs: 10000,
+          maxResponseBytes: this.config.maxResponseBytes,
+          allowPrivate: this.config.managementApi.allowPrivateUpstreams,
+        });
+        canonicalLosslessJson(result.body);
+        if (parseTree(result.body)?.type !== 'object') {
+          throw new Error('Ergo /info response must be a JSON object');
+        }
+        return { endpointId: endpoint.id, success: true, latencyMs: result.latencyMs };
+      } catch (error) {
+        return { endpointId: endpoint.id, success: false, error: errorMessage(error) };
+      }
+    }
     const request: JsonRpcRequest = {
       jsonrpc: '2.0',
       method: 'web3_clientVersion',

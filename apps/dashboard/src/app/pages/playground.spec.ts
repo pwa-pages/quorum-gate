@@ -10,6 +10,113 @@ import type {
 import { Playground } from './playground';
 
 describe('playground discovery controls', () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'structuredClone', {
+      value: (value: unknown) => JSON.parse(JSON.stringify(value)),
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, 'structuredClone');
+  });
+
+  it('executes all Ergo requests, including examples that may need editing', () => {
+    const execute = jest.fn(() => of({ results: [] }));
+    const production = jest.fn(() => of({ results: [] }));
+    const request = {
+      jsonrpc: '2.0' as const, id: 'proof', method: 'GET /proof',
+      params: [], restOperationId: 'proof',
+      pathParameters: { txId: '' },
+    };
+    const cases: PlaygroundTestCase[] = [
+      {
+        id: 'proof', method: 'GET /proof', name: 'Proof',
+        description: '', category: 'historical', request,
+        inputNote: 'Example transaction ID may need editing',
+      },
+      {
+        id: 'info', method: 'GET /info', name: 'Info',
+        description: '', category: 'dynamic',
+        request: { jsonrpc: '2.0', id: 'info', method: 'GET /info', params: [] },
+      },
+    ];
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [{
+        provide: GatewayApi,
+        useValue: {
+          listeners: () => of([{
+            id: 'ergo', slug: 'ergo', name: 'Ergo', blockchain: 'ergo', quorum: 1,
+            endpoints: [{ id: 'node', name: 'Node', enabled: true }],
+          }]),
+          developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }),
+          playgroundCatalogue: () => of({ testCases: cases }),
+          playgroundExecute: execute,
+          playgroundTestProduction: production,
+        },
+      }],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    component.selectListener('ergo');
+    const [proof, info] = component.session.testCases();
+    expect(proof.selected).toBe(true);
+    expect(info.selected).toBe(true);
+    expect(component.canRunTestCase(proof)).toBe(true);
+    expect(component.canRunAll()).toBe(true);
+    component.runAll();
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      testCases: [
+        expect.objectContaining({ id: 'proof' }),
+        expect.objectContaining({ id: 'info' }),
+      ],
+    }));
+    fixture.detectChanges();
+    const productionButton = [...fixture.nativeElement.querySelectorAll('button')]
+      .find((button: HTMLButtonElement) => button.textContent?.trim() === 'Test Production all') as HTMLButtonElement;
+    expect(productionButton.disabled).toBe(false);
+    productionButton.click();
+    expect(production).toHaveBeenCalledWith(expect.objectContaining({
+      listenerId: 'ergo',
+      testCases: [
+        expect.objectContaining({ id: 'proof', request }),
+        expect.objectContaining({ id: 'info' }),
+      ],
+    }));
+  });
+
+  it('uses REST labels and only selects enabled Ergo endpoints', () => {
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [{
+        provide: GatewayApi,
+        useValue: {
+          listeners: () => of([{
+            id: 'ergo', slug: 'ergo', name: 'Ergo', blockchain: 'ergo', quorum: 1,
+            endpoints: [
+              { id: 'enabled', name: 'Enabled', enabled: true },
+              { id: 'disabled', name: 'Disabled', enabled: false },
+            ],
+          }]),
+          developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }),
+          playgroundCatalogue: () => of({ testCases: [] }),
+        },
+      }],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    fixture.componentInstance.selectListener('ergo');
+    fixture.detectChanges();
+    fixture.componentInstance.selectAllProviders();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.session.selectedProviderIds()).toEqual(['enabled']);
+    expect(fixture.nativeElement.textContent).toContain('REST Playground');
+    const providerInputs = fixture.nativeElement.querySelectorAll('.provider-item input');
+    expect(providerInputs[1].disabled).toBe(true);
+  });
+
   it('explains discovery and generates requests for the selected listener', async () => {
     const discover = jest.fn(() =>
       of({ discovery: { referenceHeight: 123 }, testCases: [] }),

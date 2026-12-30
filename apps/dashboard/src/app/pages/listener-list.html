@@ -22,7 +22,7 @@
   <table class="data-table listener-table">
     <thead>
       <tr>
-        <th scope="col">Listener / RPC path</th>
+        <th scope="col">Listener / path</th>
         <th scope="col">Status</th>
         <th scope="col">Chain</th>
         <th scope="col">Quorum</th>
@@ -43,7 +43,7 @@
           >
             {{ listener.name }}
           </button>
-          <span class="cell-detail">/rpc/{{ listener.slug }}</span>
+          <span class="cell-detail">/{{ listener.blockchain === 'ergo' ? 'ergo' : 'rpc' }}/{{ listener.slug }}</span>
         </td>
         <td>
           <span class="status" [class.online]="listener.enabled"
@@ -82,7 +82,7 @@
               (click)="copyUrl(listener)"
             >
               <svg lucideCopy aria-hidden="true"></svg>
-              Copy RPC URL
+              Copy {{ listener.blockchain === 'ergo' ? 'REST' : 'RPC' }} URL
             </button>
             <button
               type="button"

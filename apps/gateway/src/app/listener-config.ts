@@ -52,13 +52,22 @@ export function normalizeListener(
       ? { diagnosticResponses: value.diagnosticResponses }
       : {}),
     endpoints: Array.isArray(value.endpoints)
-      ? value.endpoints.map((endpoint) =>
-          normalizeEndpoint(
-            endpoint,
+      ? value.endpoints.map((endpoint) => {
+          const legacySubmissionProvider =
+            isRecord(endpoint) &&
+            value.blockchain === 'ergo' &&
+            typeof value.submissionProviderId === 'string' &&
+            endpoint.id === value.submissionProviderId;
+          return normalizeEndpoint(
+            isRecord(endpoint) &&
+              value.blockchain === 'ergo' &&
+              endpoint.transactionSubmissionEnabled === undefined
+              ? { ...endpoint, transactionSubmissionEnabled: legacySubmissionProvider }
+              : endpoint,
             allowIncomplete && value.enabled === false,
             allowLegacyRoles,
-          ),
-        )
+          );
+        })
       : [],
   };
   if (!listener.id || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(listener.slug)) {
@@ -75,6 +84,17 @@ export function normalizeListener(
     listener.timeoutMs > 120000
   ) {
     throw new BadRequestError('Quorum or request timeout is invalid');
+  }
+  if (
+    listener.enabled &&
+    listener.blockchain === 'ergo' &&
+    !listener.endpoints.some(
+      (endpoint) => endpoint.enabled && endpoint.transactionSubmissionEnabled,
+    )
+  ) {
+    throw new BadRequestError(
+      'Enable transaction submission on at least one enabled Ergo endpoint',
+    );
   }
   const ids = new Set<string>();
   const urls = new Set<string>();
@@ -136,7 +156,18 @@ export function normalizeEndpoint(
     name: value.name,
     url: value.url,
     enabled: value.enabled,
+    ...(typeof value.transactionSubmissionEnabled === 'boolean'
+      ? { transactionSubmissionEnabled: value.transactionSubmissionEnabled }
+      : {}),
   };
+  if (
+    value.transactionSubmissionEnabled !== undefined &&
+    typeof value.transactionSubmissionEnabled !== 'boolean'
+  ) {
+    throw new BadRequestError(
+      'Endpoint transactionSubmissionEnabled must be a boolean',
+    );
+  }
   if (
     !endpoint.id ||
     (!endpoint.name.trim() && !(allowIncomplete && !endpoint.enabled)) ||
@@ -169,6 +200,14 @@ export function normalizeEndpoint(
         type: 'basic',
         username: authentication.username,
         password: authentication.password,
+      };
+    } else if (
+      authentication.type === 'api-key' &&
+      typeof authentication.token === 'string'
+    ) {
+      endpoint.authentication = {
+        type: 'api-key',
+        token: authentication.token,
       };
     } else {
       throw new BadRequestError(

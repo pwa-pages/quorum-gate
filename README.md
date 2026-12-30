@@ -167,9 +167,9 @@ provide credentials in the import or configure the endpoint separately.
 Editing a saved credential leaves it in place when its field is blank;
 selecting “None” removes it.
 
-### Developer RPC Playground
+### Developer Playground
 
-Set `developerMode: true` in `quorumgate.json` to enable the developer-only RPC
+Set `developerMode: true` in `quorumgate.json` to enable the developer-only
 Playground. The dashboard exposes `/developer/playground`, and the authenticated
 `/api/developer/playground/*` routes are registered only while developer mode is
 enabled. The playground is excluded from production verification monitoring and
@@ -177,8 +177,10 @@ uses its own bounded upstream concurrency.
 
 The playground has one comparison execution mode. It sends the exact request once
 to each selected provider, preserves raw responses, and validates and normalizes
-them using the production handler. Only successful JSON-RPC `result` responses
-are compared; provider errors remain visible but are excluded from comparisons.
+them using the production handler. BSC compares successful JSON-RPC `result`
+responses. Ergo compares successful REST responses and HTTP 404 responses
+using their status and JSON content. Other provider errors remain visible but
+are excluded from comparisons.
 Unlike normal production execution, it waits for every selected provider rather
 than stopping when a verification decision can be made. This comparison is
 isolated from production history, health and performance statistics.
@@ -201,6 +203,14 @@ During comparison and production test runs, completed test cases appear
 individually as results become available; the final response still contains the
 complete batch.
 
+Production tests exercise the configured listener using its enabled providers and
+configured quorum, rather than the Playground's provider selection or evaluation
+quorum. Ergo production tests use the REST listener and are recorded in normal
+production monitoring. Only quorum-verified Ergo operations can be tested;
+transaction submission is never included. The `x-quorumgate-verification`
+response header identifies accepted and rejected Ergo quorum decisions,
+including quorum-verified HTTP 404 responses.
+
 Discovery keeps the configured historical reference for block and transaction
 cases separate from a recent logs reference, initially about ten blocks behind
 the current height. It searches up to five earlier blocks for a matching log and
@@ -216,7 +226,17 @@ Useful settings are `playgroundReferenceHeightOffset` (default 300),
 `playgroundMaxRetainedBytes`. Reference discovery and execution require explicit
 provider selection. BSC test definitions live in
 `libs/blockchain-bsc/src/lib/bsc-playground.ts`; add another test by adding a
-declarative catalogue entry. Exported fixtures use schema version 3 and contain
+declarative catalogue entry. Ergo REST requests use the shared operation catalogue.
+Discovery supplies a reference height and header ID and attempts to obtain sample
+transaction, box, token and address data. Cases with missing examples still run
+with placeholders and may need editing. For `checkBytes`, discovery serializes
+an available signed mempool transaction and verifies its transaction ID; if no
+usable transaction is available, the request needs a valid byte string supplied
+manually. Mempool state can change before the check runs. A discovered header can
+belong to a fork; discovery does not verify the selected chain. A provider must have extra
+indexing enabled for indexed operations; request input and node availability can
+still affect results.
+Exported fixtures use schema version 3 and contain
 raw provider response strings, request metadata, discovery metadata, durations,
 HTTP statuses and incomplete-response indicators. Provider credentials and URLs
 are not included. Exports also include the current consensus evaluation and

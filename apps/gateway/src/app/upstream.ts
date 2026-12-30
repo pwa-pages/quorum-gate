@@ -49,15 +49,64 @@ export async function postUpstream(
     allowPrivate: boolean;
     signal?: AbortSignal;
     onStatus?: (statusCode: number) => void;
+    acceptStatuses?: readonly number[];
+    followRedirects?: boolean;
+  },
+): Promise<UpstreamResult> {
+  return requestUpstream(endpoint, {
+    method: 'POST',
+    path: '',
+    body,
+    ...options,
+  });
+}
+
+export async function requestUpstream(
+  endpoint: UpstreamEndpoint,
+  requestOptions: {
+    method: 'GET' | 'POST' | 'HEAD';
+    path: string;
+    query?: URLSearchParams;
+    body?: string;
+    contentType?: string;
+    timeoutMs: number;
+    maxResponseBytes: number;
+    allowPrivate: boolean;
+    signal?: AbortSignal;
+    onStatus?: (statusCode: number) => void;
+    acceptStatuses?: readonly number[];
+    followRedirects?: boolean;
   },
 ): Promise<UpstreamResult> {
   const start = performance.now();
   let url = validateEndpointUrl(endpoint.url);
   let auth = authorizationHeader(endpoint);
+  url.pathname = `${url.pathname.replace(/\/$/, '')}${requestOptions.path}`;
+  if (requestOptions.query) {
+    for (const [key, value] of requestOptions.query) {
+      url.searchParams.append(key, value);
+    }
+  }
+  let apiKey =
+    endpoint.authentication?.type === 'api-key'
+      ? endpoint.authentication.token
+      : undefined;
   for (let redirects = 0; ; redirects++) {
-    options.signal?.throwIfAborted();
-    const response = await requestOnce(url, body, auth, options);
+    requestOptions.signal?.throwIfAborted();
+    const response = await requestOnce(url, requestOptions.body ?? '', auth, {
+      method: requestOptions.method,
+      timeoutMs: requestOptions.timeoutMs,
+      maxResponseBytes: requestOptions.maxResponseBytes,
+      allowPrivate: requestOptions.allowPrivate,
+      signal: requestOptions.signal,
+      onStatus: requestOptions.onStatus,
+      contentType: requestOptions.contentType ?? 'application/json',
+      apiKey,
+    });
     if (response.statusCode >= 300 && response.statusCode < 400) {
+      if (requestOptions.followRedirects === false) {
+        throw new UpstreamHttpError(response.statusCode, response.body);
+      }
       if (redirects >= 3 || !response.location) {
         throw new Error('Upstream redirect limit exceeded or location missing');
       }
@@ -65,11 +114,15 @@ export async function postUpstream(
       validateEndpointUrl(next.href);
       if (next.origin !== url.origin) {
         auth = undefined;
+        apiKey = undefined;
       }
       url = next;
       continue;
     }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    if (
+      (response.statusCode < 200 || response.statusCode >= 300) &&
+      !requestOptions.acceptStatuses?.includes(response.statusCode)
+    ) {
       throw new UpstreamHttpError(response.statusCode, response.body);
     }
     return {
@@ -95,6 +148,9 @@ function authorizationHeader(endpoint: UpstreamEndpoint): string | undefined {
   ) {
     return `Basic ${Buffer.from(`${authentication.username}:${authentication.password}`).toString('base64')}`;
   }
+  if (authentication.type === 'api-key' && authentication.token) {
+    return undefined;
+  }
   throw new Error('Endpoint authentication credentials are incomplete');
 }
 
@@ -109,11 +165,14 @@ async function requestOnce(
   body: string,
   authorization: string | undefined,
   options: {
+    method: 'GET' | 'POST' | 'HEAD';
     timeoutMs: number;
     maxResponseBytes: number;
     allowPrivate: boolean;
     signal?: AbortSignal;
     onStatus?: (statusCode: number) => void;
+    contentType: string;
+    apiKey?: string;
   },
 ): Promise<ResponseData> {
   const resolution = resolvedPublicAddresses(
@@ -129,11 +188,12 @@ async function requestOnce(
     const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
       url,
       {
-        method: 'POST',
+        method: options.method,
         headers: {
-          'content-type': 'application/json',
+          'content-type': options.contentType,
           'content-length': Buffer.byteLength(body),
           ...(authorization ? { authorization } : {}),
+          ...(options.apiKey ? { api_key: options.apiKey } : {}),
         },
         lookup: (_hostname, lookupOptions, callback) => {
           if (lookupOptions?.all) {

@@ -6,7 +6,7 @@
 <section class="management-grid">
   <nav class="breadcrumbs" aria-label="Breadcrumb">
     <button type="button" class="text-button" (click)="showListenerList()">
-      RPC listeners
+      Listeners
     </button>
     <span aria-hidden="true">/</span>
     <button
@@ -39,13 +39,13 @@
         >Name <input name="endpointName" required formControlName="name"
       /></label>
       <label class="wide"
-        >RPC URL
+        >{{ listener.blockchain === 'ergo' ? 'Ergo node REST URL' : 'RPC URL' }}
         <input
           name="endpointUrl"
           type="url"
           required
           formControlName="url"
-          placeholder="https://node.example/rpc"
+          [placeholder]="listener.blockchain === 'ergo' ? 'https://node.example' : 'https://node.example/rpc'"
       /></label>
       <label
         >Authentication
@@ -53,6 +53,7 @@
           <option value="none">None</option>
           <option value="bearer">Bearer token</option>
           <option value="basic">Basic authentication</option>
+          <option value="api-key">Ergo API key</option>
         </select>
       </label>
       @if (endpointForm.controls.authType.value === 'bearer') {
@@ -64,6 +65,17 @@
           autocomplete="new-password"
           formControlName="token"
           placeholder="Leave empty to keep current token"
+        />
+      </label>
+      } @if (endpointForm.controls.authType.value === 'api-key') {
+      <label class="wide"
+        >Ergo API key
+        <input
+          name="endpointApiKey"
+          type="password"
+          autocomplete="new-password"
+          formControlName="token"
+          placeholder="Leave empty to keep current API key"
         />
       </label>
       } @if (endpointForm.controls.authType.value === 'basic') {
@@ -95,6 +107,20 @@
         />
         Endpoint enabled
       </label>
+      @if (listener.blockchain === 'ergo') {
+      <label class="checkbox-label">
+        <input
+          name="endpointTransactionSubmissionEnabled"
+          type="checkbox"
+          formControlName="transactionSubmissionEnabled"
+        />
+        Allow signed transaction submission through this endpoint
+      </label>
+      <p class="hint">
+        An enabled Ergo listener needs at least one enabled endpoint with this
+        option selected. Eligible endpoints are used round-robin.
+      </p>
+      }
     </div>
     <p class="hint">
       Credentials are never shown again after saving. Private/loopback targets

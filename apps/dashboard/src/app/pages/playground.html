@@ -1,5 +1,5 @@
 <section class="playground">
-  <header class="page-heading"><h2>RPC Playground</h2></header>
+  <header class="page-heading"><h2>{{ currentListener()?.blockchain === 'ergo' ? 'REST' : 'RPC' }} Playground</h2></header>
 
   <section
     class="panel configuration-panel"
@@ -45,6 +45,7 @@
             <input
               type="checkbox"
               [checked]="session.selectedProviderIds().includes(provider.id)"
+              [disabled]="currentListener()?.blockchain === 'ergo' && !provider.enabled"
               (change)="toggleProvider(provider.id)"
             />
             <span>
@@ -85,9 +86,13 @@
         <code class="reference-hash">
           Block {{ discovery.referenceHeight }} ·
           {{ discovery.discoveryProviderName || 'Provider unavailable' }} ·
-          {{ discovery.transactionCount ?? 0 }} transactions ·
+          @if (currentListener()?.blockchain !== 'ergo') {
+          {{ discovery.transactionCount ?? 0 }} transactions · }
           {{ session.testCases().length }} requests
         </code>
+        @for (warning of discovery.exampleWarnings ?? []; track warning) {
+        <small class="unavailable-message">{{ warning }}</small>
+        }
         }
       </div>
       <details class="advanced-settings">
@@ -119,7 +124,7 @@
         type="search"
         [ngModel]="session.search()"
         (ngModelChange)="session.search.set($event)"
-        placeholder="Search RPC methods"
+        [placeholder]="currentListener()?.blockchain === 'ergo' ? 'Search REST operations' : 'Search RPC methods'"
       />
       <button
         type="button"
@@ -216,7 +221,7 @@
         <thead>
           <tr>
             <th class="selection-column">Select</th>
-            <th class="method-column">RPC method and description</th>
+            <th class="method-column">{{ currentListener()?.blockchain === 'ergo' ? 'REST operation' : 'RPC method' }} and description</th>
             <th class="success-column">Successful responses</th>
             <th class="comparison-column">Comparison result</th>
             <th class="difference-column">JSON differences</th>
@@ -251,6 +256,9 @@
               <span class="method-description">{{ testCase.name }}</span>
               @if (testCase.unavailableReason) {
               <small class="unavailable-message">{{ testCase.unavailableReason }}</small>
+              }
+              @if (testCase.inputNote) {
+              <small class="unavailable-message">{{ testCase.inputNote }}</small>
               }
             </td>
             <td>
@@ -369,7 +377,7 @@
                 }
                 @if (productionResult.rawResponse) {
                 <details>
-                  <summary>Client-facing JSON-RPC response</summary>
+                  <summary>Client-facing {{ currentListener()?.blockchain === 'ergo' ? 'REST' : 'JSON-RPC' }} response</summary>
                   <pre>{{ productionResult.rawResponse }}</pre>
                 </details>
                 <div class="response-actions">
@@ -378,7 +386,7 @@
                 </div>
                 }
                 } @else {
-                <p>Not tested through the production RPC endpoint.</p>
+                <p>Not tested through the production {{ currentListener()?.blockchain === 'ergo' ? 'REST' : 'RPC' }} endpoint.</p>
                 }
               </section>
               @if (result) {
@@ -567,9 +575,9 @@
               }
 
               <section class="request-section">
-                <h3>Editable RPC request</h3>
+                <h3>Editable {{ currentListener()?.blockchain === 'ergo' ? 'REST' : 'RPC' }} request</h3>
                 <p>
-                  Edit the JSON-RPC request below to change subsequent
+                  Edit the {{ currentListener()?.blockchain === 'ergo' ? 'REST operation parameters' : 'JSON-RPC request' }} below to change subsequent
                   executions. Changes apply to the next run only.
                 </p>
                 @if (isRequestModified(testCase)) {

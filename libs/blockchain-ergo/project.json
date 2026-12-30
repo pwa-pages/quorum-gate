@@ -1,0 +1,16 @@
+{
+  "name": "blockchain-ergo",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/blockchain-ergo/src",
+  "projectType": "library",
+  "tags": ["scope:blockchain-ergo"],
+  "// targets": "to see all targets run: nx show project blockchain-ergo --web",
+  "targets": {
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config libs/blockchain-ergo/jest.config.cts --runInBand"
+      }
+    }
+  }
+}

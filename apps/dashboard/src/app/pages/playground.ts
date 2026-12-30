@@ -141,8 +141,11 @@ export class Playground implements OnInit {
   }
 
   selectAllProviders(): void {
+    const listener = this.currentListener();
     this.session.selectedProviderIds.set(
-      this.currentListener()?.endpoints.map((endpoint) => endpoint.id) ?? [],
+      listener?.endpoints
+        .filter((endpoint) => listener.blockchain !== 'ergo' || endpoint.enabled)
+        .map((endpoint) => endpoint.id) ?? [],
     );
   }
 
@@ -328,7 +331,7 @@ export class Playground implements OnInit {
     this.session.runningProductionTestCaseIds.set(
       selected.map((testCase) => testCase.id),
     );
-    this.statusMessage = 'Testing selected requests through the production RPC endpoint...';
+    this.statusMessage = `Testing selected requests through the production ${this.currentListener()?.blockchain === 'ergo' ? 'REST' : 'RPC'} endpoint...`;
 
     const completed = new Set<string>();
     let offset = 0;

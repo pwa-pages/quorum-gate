@@ -460,6 +460,11 @@ export class History extends PageState {
     return labels[status] ?? status;
   }
   protected requestOutcome(record: VerificationRecord): string {
+    if (record.executionMode === 'single-provider-forwarded') {
+      return record.success
+        ? 'Forwarded to one provider'
+        : 'Forward failed (one provider)';
+    }
     if (record.outcome === 'rejected') {
       return 'Rejected';
     }

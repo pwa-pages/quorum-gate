@@ -63,6 +63,120 @@ function result(overrides: Partial<ExecutionResult> = {}): ExecutionResult {
 }
 
 describe('RPC analysis export', () => {
+  it('includes bounded HTTP error details without including successful response bodies', () => {
+    const ergoError =
+      '{"error":400,"reason":"bad.request","detail":"Wrong modifierId format"}';
+    const longError = 'x'.repeat(2049);
+    const outcomes: ExecutionResult['providerOutcomes'] = [
+      {
+        providerId: 'a', providerName: 'A', status: 'http-error',
+        contacted: true, httpStatus: 400, responseSize: ergoError.length,
+        rawResponse: ergoError, transportError: 'Upstream returned HTTP 400',
+        incomplete: false,
+      },
+      {
+        providerId: 'b', providerName: 'B', status: 'http-error',
+        contacted: true, httpStatus: 502, responseSize: longError.length,
+        rawResponse: longError, incomplete: false,
+      },
+      {
+        providerId: 'c', providerName: 'C', status: 'http-error',
+        contacted: true, httpStatus: 503, responseSize: 7,
+        rawResponse: 'partial', incomplete: true,
+      },
+      {
+        providerId: 'd', providerName: 'D', status: 'http-error',
+        contacted: true, httpStatus: 500, responseSize: 0,
+        rawResponse: '', incomplete: false,
+      },
+      {
+        providerId: 'e', providerName: 'E', status: 'success',
+        contacted: true, httpStatus: 200, responseSize: 19,
+        rawResponse: '{"private":"value"}', incomplete: false,
+      },
+    ];
+    const report = buildAnalysisExport({
+      blockchain: 'ergo', discovery: null, quorum: 3, providers: [],
+      testCases: [testCase()],
+      latest: () => result({
+        status: 'insufficient-responses',
+        selectedProviderCount: 5, successfulResponseCount: 1,
+        failedProviderCount: 4, comparedResponseCount: 1,
+        providerOutcomes: outcomes,
+      }),
+    });
+    const entry = (
+      report['methods'] as Record<string, Array<Record<string, unknown>>>
+    )[testCase().method][0];
+    const exported = entry['providerOutcomes'] as Array<Record<string, unknown>>;
+    expect(exported[0]).toMatchObject({
+      providerRef: 'p1', outcome: 'http-error', httpStatus: 400,
+      httpError: { bodyPreview: ergoError, truncated: false },
+      participatedInComparison: false,
+    });
+    expect(exported[1]['httpError']).toEqual({
+      bodyPreview: 'x'.repeat(2048), truncated: true,
+    });
+    expect(exported[2]['httpError']).toEqual({
+      bodyPreview: 'partial', truncated: true,
+    });
+    expect(exported[3]).not.toHaveProperty('httpError');
+    expect(exported[4]).not.toHaveProperty('httpError');
+    expect(exported[4]).not.toHaveProperty('rawResponse');
+  });
+
+  it('exports Ergo agreement groups from lossless quorum votes and marks absent comparisons', () => {
+    const example = result();
+    const outcomes = example.providerOutcomes.map((outcome, index) => ({
+      ...outcome,
+      rawResponse: index === 0
+        ? '{"value":9223372036854775807}'
+        : '{"value":9223372036854775806}',
+    }));
+    const different = result({
+      status: 'json-differences',
+      providerOutcomes: outcomes,
+      consensusEvaluations: {
+        status: 'evaluated',
+        strategy: 'rest-structural-quorum',
+        agreement: 'exact',
+        decisions: [{
+          quorum: 2,
+          state: 'rejected',
+          supportingEndpoints: ['a'],
+          disagreeingEndpoints: ['b'],
+          validResponses: 2,
+          groups: [{ endpointIds: ['a'] }, { endpointIds: ['b'] }],
+        }],
+      },
+    });
+    const report = buildAnalysisExport({
+      blockchain: 'ergo', discovery: null, quorum: 2, providers: [],
+      testCases: [testCase()], latest: () => different,
+    });
+    const entry = (report['methods'] as Record<string, Array<Record<string, unknown>>>)[testCase().method][0];
+    const comparison = entry['comparison'] as {
+      raw: { agreementGroups: Array<{ providerGroupRef: string }> };
+    };
+    const providerGroups = report['providerGroups'] as Record<string, string[]>;
+    expect(comparison.raw.agreementGroups.map((group) => providerGroups[group.providerGroupRef]))
+      .toEqual([['p1'], ['p2']]);
+
+    const empty = buildAnalysisExport({
+      blockchain: 'ergo', discovery: null, quorum: 2, providers: [],
+      testCases: [testCase()],
+      latest: () => result({
+        status: 'no-successful-responses', comparedResponseCount: 0,
+        successfulResponseCount: 0, failedProviderCount: 2, providerOutcomes: [],
+      }),
+    });
+    const emptyEntry = (empty['methods'] as Record<string, Array<Record<string, unknown>>>)[testCase().method][0];
+    expect(emptyEntry['comparison']).toMatchObject({
+      raw: { status: 'insufficient-responses' },
+      normalized: { status: 'insufficient-responses' },
+    });
+  });
+
   it('describes heterogeneous arrays and omits raw response bodies', () => {
     const report = buildAnalysisExport({
       blockchain: 'bsc',

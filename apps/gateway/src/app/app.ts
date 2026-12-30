@@ -6,6 +6,7 @@ import fastifyStatic from '@fastify/static';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { BscRpcHandler } from '@quorum-gate/blockchain-bsc';
+import { ErgoRestHandler } from '@quorum-gate/blockchain-ergo';
 import { BlockchainHandlerRegistry } from '@quorum-gate/blockchain';
 import type { RpcListener } from '@quorum-gate/shared-types';
 
@@ -20,6 +21,7 @@ import {
 } from './listener-config';
 import { registerManagementRoutes } from './management-routes';
 import { registerRpcRoute } from './rpc-routes';
+import { registerErgoRestRoutes } from './ergo-rest-routes';
 import { registerPlaygroundRoutes } from './playground-routes';
 import { RpcEntryProcessor } from './rpc-entry';
 import { RpcRequestVerifier } from './rpc-request-verifier';
@@ -58,6 +60,7 @@ function mergeGatewayConfig(options: CreateAppOptions): GatewayConfig {
 function createBlockchainHandlers(): BlockchainHandlerRegistry {
   const handlers = new BlockchainHandlerRegistry();
   handlers.register(new BscRpcHandler());
+  handlers.register(new ErgoRestHandler());
   return handlers;
 }
 
@@ -249,6 +252,14 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
       new RpcRequestVerifier(blockchainHandlers, verification),
       monitoringStore,
     ),
+  });
+  registerErgoRestRoutes({
+    app,
+    config,
+    listeners,
+    semaphore,
+    verification,
+    monitoringStore,
   });
 
   if (config.developerMode) {

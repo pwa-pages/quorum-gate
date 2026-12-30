@@ -11,16 +11,16 @@ export interface PlaygroundTestCase {
     id: string | number | null;
     method: string;
     params?: unknown[];
+    restOperationId?: string;
+    pathParameters?: Record<string, string>;
+    queryParameters?: Record<string, string>;
+    body?: string;
   };
-  originalRequest?: {
-    jsonrpc: '2.0';
-    id: string | number | null;
-    method: string;
-    params?: unknown[];
-  };
+  originalRequest?: PlaygroundTestCase['request'];
   selected?: boolean;
   unavailableReason?: string;
   originalUnavailableReason?: string;
+  inputNote?: string;
 }
 
 export interface PlaygroundDiscovery {
@@ -41,6 +41,7 @@ export interface PlaygroundDiscovery {
   recentLogAddress?: string;
   recentLogTopic?: string;
   recentEmptyTopic?: string;
+  exampleWarnings?: string[];
 }
 
 export interface ProviderExecution {

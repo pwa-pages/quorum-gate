@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { GatewayRepository } from './repository';
 import { createApp } from './app';
 import { InMemoryMonitoringStore } from './monitoring-store';
-import type { UpstreamEndpoint } from '@quorum-gate/shared-types';
+import type { RpcListener, UpstreamEndpoint } from '@quorum-gate/shared-types';
 import { BSC_PLAYGROUND_METHOD_ALLOWLIST } from '@quorum-gate/blockchain-bsc';
+import { deserializeTransaction, serializeTransaction } from '@fleet-sdk/serializer';
 
 type UpstreamReply = (
   request: unknown,
@@ -54,8 +55,547 @@ describe('QuorumGate gateway', () => {
     });
 
     expect(authorized.statusCode).toBe(200);
-    expect(authorized.json()).toHaveLength(1);
-    expect(authorized.json()[0].id).toBe('bsc');
+    expect(authorized.json()).toEqual([
+      expect.objectContaining({ id: 'bsc' }),
+      expect.objectContaining({ id: 'ergo', methods: [] }),
+    ]);
+  });
+
+  it('evaluates Ergo Playground quorum at every valid threshold using exact responses', async () => {
+    await app.close();
+    app = createApp({
+      repository,
+      config: {
+        logLevel: 'silent',
+        developerMode: true,
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    let replies = [
+      { status: 200, body: '{"size":220,"value":9223372036854775807}' },
+      { status: 200, body: '{"value":9223372036854775807,"size":220}' },
+      { status: 200, body: '{"size":221,"value":9223372036854775807}' },
+    ];
+    const urls = await Promise.all(
+      replies.map((_, index) => startUpstream(() => replies[index])),
+    );
+    await saveListener({
+      ...activeListener('ergo-playground', urls.map((url, index) => ({
+        ...endpoint(String(index), url),
+        transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo',
+      quorum: 2,
+    } as RpcListener);
+    const execute = () => app.inject({
+      method: 'POST',
+      url: '/api/developer/playground/execute',
+      headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-playground',
+        providerIds: ['0', '1', '2'],
+        testCases: [{
+          id: 'info',
+          request: {
+            restOperationId: 'getNodeInfo',
+            pathParameters: {},
+            queryParameters: {},
+          },
+        }],
+      },
+    });
+    const result = await execute();
+    expect(result.statusCode).toBe(200);
+    const testResult = result.json().results[0];
+    expect(testResult.status).toBe('json-differences');
+    expect(testResult.resolvedDifferences).toEqual([]);
+    expect(testResult.consensusEvaluations).toMatchObject({
+      agreement: 'exact',
+      decisions: [
+        { quorum: 2, state: 'accepted', endpointId: '0', supportingEndpoints: ['0', '1'] },
+        { quorum: 3, state: 'rejected', supportingEndpoints: ['0', '1'] },
+      ],
+    });
+
+    replies[2] = { status: 500, body: '{"error":"indexer unavailable"}' };
+    const unavailable = (await execute()).json().results[0];
+    expect(unavailable.consensusEvaluations.decisions).toMatchObject([
+      { quorum: 2, state: 'accepted', validResponses: 2 },
+      { quorum: 3, state: 'rejected', validResponses: 2 },
+    ]);
+
+    replies = [
+      { status: 200, body: '{"value":9223372036854775807}' },
+      { status: 200, body: '{"value":9223372036854775806}' },
+      { status: 500, body: '{"error":"indexer unavailable"}' },
+    ];
+    const precision = (await execute()).json().results[0];
+    expect(precision.status).toBe('json-differences');
+    expect(precision.consensusEvaluations.decisions).toMatchObject([
+      { quorum: 2, state: 'rejected', validResponses: 2 },
+      { quorum: 3, state: 'rejected', validResponses: 2 },
+    ]);
+    expect(precision.rawDifferences.differences[0].values).toEqual({
+      '0': '9223372036854775807',
+      '1': '9223372036854775806',
+    });
+
+    replies[1] = { status: 404, body: replies[0].body };
+    const differentStatus = (await execute()).json().results[0];
+    expect(differentStatus.rawDifferences.differences).toContainEqual({
+      path: '$httpStatus', values: { '0': '200', '1': '404' },
+    });
+    expect(differentStatus.consensusEvaluations.decisions[0].state).toBe('rejected');
+
+    replies[1] = { status: 500, body: '{}' };
+    const insufficient = (await execute()).json().results[0];
+    expect(insufficient.status).toBe('insufficient-responses');
+    expect(insufficient.consensusEvaluations.decisions[0]).toMatchObject({
+      state: 'rejected', validResponses: 1,
+    });
+
+    replies[0] = { status: 500, body: '{}' };
+    const none = (await execute()).json().results[0];
+    expect(none.status).toBe('no-successful-responses');
+    expect(none.consensusEvaluations.decisions[0]).toMatchObject({
+      state: 'rejected', validResponses: 0,
+    });
+  });
+
+  it('sends proof requests to the full proof path in production and Playground', async () => {
+    await app.close();
+    app = createApp({
+      repository,
+      config: {
+        logLevel: 'silent',
+        developerMode: true,
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    const calls: string[] = [];
+    const server = createServer((request, response) => {
+      calls.push(request.url ?? '');
+      response.setHeader('content-type', 'application/json');
+      response.end('{"proof":"example"}');
+    });
+    upstreams.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP address');
+    }
+    await saveListener({
+      ...activeListener('ergo-proof', [{
+        ...endpoint('node', `http://127.0.0.1:${address.port}`),
+        transactionSubmissionEnabled: true,
+      } as UpstreamEndpoint]),
+      blockchain: 'ergo',
+      quorum: 1,
+    } as RpcListener);
+    const headerId = 'a'.repeat(64);
+    const txId = 'b'.repeat(64);
+    const path = `/blocks/${headerId}/proofFor/${txId}`;
+    expect((await app.inject({ url: `/ergo/ergo-proof${path}` })).statusCode).toBe(200);
+    const result = await app.inject({
+      method: 'POST',
+      url: '/api/developer/playground/execute',
+      headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-proof',
+        providerIds: ['node'],
+        testCases: [{
+          id: 'proof',
+          request: {
+            restOperationId: 'getProofForTx',
+            pathParameters: { headerId, txId },
+            queryParameters: {},
+          },
+        }],
+      },
+    });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().results[0].providerOutcomes[0].status).toBe('success');
+    expect(calls).toEqual([path, path]);
+  });
+
+  it('uses lossless structural quorum for Ergo REST reads and never forwards on disagreement', async () => {
+    const largeNumberBody = '{"height":9223372036854775807}';
+    const matching = await Promise.all([
+      startUpstream(() => ({ body: largeNumberBody })),
+      startUpstream(() => ({ body: largeNumberBody })),
+    ]);
+    const differing = await startUpstream(() => ({
+      body: '{"height":9223372036854775806}',
+    }));
+    await saveListener({
+      ...activeListener('ergo-rest', [
+        { ...endpoint('a', matching[0]), transactionSubmissionEnabled: true } as UpstreamEndpoint,
+        { ...endpoint('b', matching[1]), transactionSubmissionEnabled: true } as UpstreamEndpoint,
+        { ...endpoint('c', differing), transactionSubmissionEnabled: true } as UpstreamEndpoint,
+      ]),
+      blockchain: 'ergo',
+      quorum: 2,
+    } as RpcListener);
+
+    const accepted = await app.inject({ url: '/ergo/ergo-rest/info' });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.body).toBe(largeNumberBody);
+
+    await saveListener({
+      ...activeListener('ergo-rest', [
+        { ...endpoint('a', matching[0]), transactionSubmissionEnabled: true } as UpstreamEndpoint,
+        { ...endpoint('c', differing), transactionSubmissionEnabled: true } as UpstreamEndpoint,
+      ]),
+      blockchain: 'ergo',
+      quorum: 2,
+    } as RpcListener);
+    const rejected = await app.inject({ url: '/ergo/ergo-rest/info' });
+    expect(rejected.statusCode).toBe(502);
+    expect(rejected.json()).toMatchObject({
+      error: 'Quorum verification failed',
+      required: 2,
+      agreeing: 0,
+    });
+  });
+
+  it('round-robins signed Ergo transactions across eligible providers without fallback', async () => {
+    const signedTransaction = '{"id":"signed","inputs":[],"dataInputs":[]}';
+    let targetCalls = 0;
+    let alternateCalls = 0;
+    let forwardedBody = '';
+    const target = await startUpstream((_request, _headers, body) => {
+      targetCalls++;
+      forwardedBody = body;
+      return { body: '{"id":"accepted"}' };
+    });
+    const alternate = await startUpstream(() => {
+      alternateCalls++;
+      return { status: 503, body: '{"error":"temporarily unavailable"}' };
+    });
+    const listener = {
+      ...activeListener('ergo-submit', [
+        {
+          ...endpoint('target', target),
+          transactionSubmissionEnabled: true,
+        } as UpstreamEndpoint,
+        {
+          ...endpoint('alternate', alternate),
+          transactionSubmissionEnabled: true,
+        } as UpstreamEndpoint,
+      ]),
+      blockchain: 'ergo',
+      quorum: 2,
+    } as RpcListener;
+    await saveListener(listener);
+    const configuredListener = await app.inject({
+      url: '/api/listeners/ergo-submit',
+      headers: managementHeaders,
+    });
+    expect(configuredListener.json()).not.toHaveProperty('submissionProviderId');
+    expect(configuredListener.json().endpoints).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'target', transactionSubmissionEnabled: true }),
+        expect.objectContaining({ id: 'alternate', transactionSubmissionEnabled: true }),
+      ]),
+    );
+
+    const success = await app.inject({
+      method: 'POST',
+      url: '/ergo/ergo-submit/transactions',
+      headers: { 'content-type': 'application/json' },
+      payload: signedTransaction,
+    });
+    expect(success.statusCode).toBe(200);
+    expect(success.headers['x-quorumgate-execution-mode']).toBe('single-provider-forwarded');
+    expect(forwardedBody).toBe(signedTransaction);
+    expect(targetCalls).toBe(1);
+    expect(alternateCalls).toBe(0);
+
+    const failure = await app.inject({
+      method: 'POST',
+      url: '/ergo/ergo-submit/transactions',
+      headers: { 'content-type': 'application/json' },
+      payload: signedTransaction,
+    });
+    expect(failure.statusCode).toBe(503);
+    expect(failure.headers['x-quorumgate-execution-mode']).toBe('single-provider-forwarded');
+    expect(targetCalls).toBe(1);
+    expect(alternateCalls).toBe(1);
+  });
+
+  it('requires an enabled Ergo submission endpoint and migrates legacy listener selection', async () => {
+    const url = await startUpstream(() => ({ body: '{}' }));
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/listeners',
+      headers: managementHeaders,
+      payload: {
+        ...activeListener('ergo-no-submit', [endpoint('node', url)]),
+        blockchain: 'ergo',
+      },
+    });
+
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toContain(
+      'Enable transaction submission on at least one enabled Ergo endpoint',
+    );
+
+    await saveListener({
+      ...activeListener('ergo-legacy-submit', [endpoint('node', url)]),
+      blockchain: 'ergo',
+      submissionProviderId: 'node',
+    } as RpcListener & { submissionProviderId: string });
+    const migrated = await app.inject({
+      url: '/api/listeners/ergo-legacy-submit',
+      headers: managementHeaders,
+    });
+    expect(migrated.statusCode).toBe(200);
+    expect(migrated.json()).not.toHaveProperty('submissionProviderId');
+    expect(migrated.json().endpoints[0]).toMatchObject({
+      id: 'node',
+      transactionSubmissionEnabled: true,
+    });
+  });
+
+  it('tests Ergo endpoints and discovers REST Playground requests from node information', async () => {
+      await app.close();
+      app = createApp({
+        repository,
+        config: {
+          logLevel: 'silent',
+          developerMode: true,
+          managementApi: {
+            bearerToken: 'test-secret-token-12345678901234567890',
+            allowPrivateUpstreams: true,
+          },
+        },
+      });
+      const calls: string[] = [];
+      let infoBody = '{"fullHeight":1000,"large":9223372036854775807}';
+      let examplesAvailable = true;
+      const txId = 'a'.repeat(64);
+      const boxId = 'c'.repeat(64);
+      const tokenId = 'd'.repeat(64);
+      const sampleTransaction = {
+        id: '00'.repeat(32),
+        inputs: [{
+          boxId: 'aa'.repeat(32),
+          spendingProof: { proofBytes: 'abcd', extension: {} },
+        }],
+        dataInputs: [],
+        outputs: [{
+          boxId, transactionId: '00'.repeat(32), index: 0,
+          ergoTree: '080100', creationHeight: 700,
+          value: '9223372036854775807',
+          assets: [{ tokenId, amount: '1' }],
+          additionalRegisters: { R4: '0e00' },
+        }],
+      };
+      const expectedBytes = Buffer.from(serializeTransaction(sampleTransaction).toBytes()).toString('hex');
+      const poolId = deserializeTransaction<typeof sampleTransaction>(Buffer.from(expectedBytes, 'hex')).id;
+      sampleTransaction.id = poolId;
+      const poolTransaction = JSON.stringify(sampleTransaction)
+        .replace('"9223372036854775807"', '9223372036854775807');
+      let checkedBytes = '';
+      const server = createServer((request, response) => {
+        calls.push(`${request.method} ${request.url}`);
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/transactions/checkBytes' && request.method === 'POST') {
+          request.on('data', (chunk) => { checkedBytes += chunk.toString(); });
+          request.on('end', () => response.end(JSON.stringify(poolId)));
+        } else if (request.url === '/info') {
+          response.end(infoBody);
+        } else if (request.url === '/blocks/at/700') {
+          response.end('["header123"]');
+        } else if (request.url === '/blocks/header123/transactions') {
+          response.end(examplesAvailable
+            ? `{"transactions":[{"id":"${txId}","outputs":[]}]}`
+            : '{"transactions":[]}');
+        } else if (request.url === '/transactions/unconfirmed') {
+          response.end(examplesAvailable ? `[${poolTransaction}]` : '[]');
+        } else if (request.url?.startsWith('/utils/rawToAddress/')) {
+          if (examplesAvailable) {
+            response.end('"example-address-from-node"');
+          } else {
+            response.statusCode = 500;
+            response.end('{"detail":"unavailable"}');
+          }
+        } else {
+          response.statusCode = 404;
+          response.end('{}');
+        }
+      });
+      upstreams.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('Expected TCP address');
+      }
+      await saveListener({
+        ...activeListener('ergo-discovery', [{
+          ...endpoint('node', `http://127.0.0.1:${address.port}`),
+          transactionSubmissionEnabled: true,
+        } as UpstreamEndpoint]),
+        blockchain: 'ergo',
+      } as RpcListener);
+      const tested = await app.inject({
+        method: 'POST',
+        url: '/api/listeners/ergo-discovery/endpoints/node/test',
+        headers: managementHeaders,
+      });
+      expect(tested.statusCode).toBe(200);
+      expect(tested.json()).toMatchObject({ endpointId: 'node', success: true });
+
+      const discovery = await app.inject({
+        method: 'POST',
+        url: '/api/developer/playground/discover',
+        headers: managementHeaders,
+        payload: { listenerId: 'ergo-discovery', providerIds: ['node'] },
+      });
+      expect(discovery.statusCode).toBe(200);
+      expect(discovery.json().discovery).toMatchObject({
+        currentHeight: 1000,
+        referenceHeight: 700,
+        blockHash: 'header123',
+      });
+      expect(discovery.json().testCases).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          method: 'GET /blocks/{headerId}',
+          request: expect.objectContaining({ pathParameters: { headerId: 'header123' } }),
+        }),
+        expect.objectContaining({
+          method: 'GET /blocks/chainSlice',
+          request: expect.objectContaining({ queryParameters: { fromHeight: '700', toHeight: '700' } }),
+        }),
+        expect.objectContaining({
+          method: 'GET /blocks/modifier/{modifierId}',
+          request: expect.objectContaining({ pathParameters: { modifierId: 'header123' } }),
+        }),
+        expect.objectContaining({
+          method: 'GET /blocks/lastHeaders/{count}',
+          request: expect.objectContaining({ pathParameters: { count: '1' } }),
+        }),
+        expect.objectContaining({
+          method: 'POST /blocks/headerIds',
+          request: expect.objectContaining({ body: '["header123"]' }),
+        }),
+        expect.objectContaining({
+          method: 'GET /blocks/{headerId}/proofFor/{txId}',
+          request: expect.objectContaining({ pathParameters: { headerId: 'header123', txId } }),
+        }),
+        expect.objectContaining({
+          method: 'POST /transactions/check',
+          request: expect.objectContaining({ body: poolTransaction }),
+        }),
+        expect.objectContaining({
+          method: 'GET /transactions/unconfirmed/byTransactionId/{txId}',
+          request: expect.objectContaining({ pathParameters: { txId: poolId } }),
+        }),
+        expect.objectContaining({
+          method: 'GET /utxo/byId/{boxId}',
+          request: expect.objectContaining({ pathParameters: { boxId } }),
+        }),
+        expect.objectContaining({
+          method: 'GET /blockchain/token/byId/{tokenId}',
+          request: expect.objectContaining({ pathParameters: { tokenId } }),
+        }),
+        expect.objectContaining({
+          method: 'POST /transactions/unconfirmed/outputs/byRegisters',
+          request: expect.objectContaining({ body: '{"R4":"0e00"}' }),
+        }),
+        expect.objectContaining({
+          method: 'POST /blockchain/balance',
+          request: expect.objectContaining({ body: '"example-address-from-node"' }),
+        }),
+        expect.objectContaining({
+          method: 'POST /transactions/checkBytes',
+          request: expect.objectContaining({ body: JSON.stringify(expectedBytes) }),
+        }),
+        expect.objectContaining({
+          method: 'POST /utils/ergoTreeToAddress',
+          request: expect.objectContaining({ body: expect.stringContaining('100204a00b') }),
+        }),
+      ]));
+      expect(calls).toHaveLength(6);
+      expect(calls).toEqual(expect.arrayContaining([
+        'GET /info', 'GET /blocks/at/700', 'GET /blocks/header123/transactions',
+        'GET /transactions/unconfirmed',
+        expect.stringMatching(/^GET \/utils\/rawToAddress\//),
+      ]));
+      const checkBytesCase = discovery.json().testCases.find(
+        (testCase: { method: string }) => testCase.method === 'POST /transactions/checkBytes',
+      );
+      const checkBytes = await app.inject({
+        method: 'POST',
+        url: '/api/developer/playground/execute',
+        headers: managementHeaders,
+        payload: {
+          listenerId: 'ergo-discovery', providerIds: ['node'],
+          testCases: [{ id: checkBytesCase.id, request: checkBytesCase.request }],
+        },
+      });
+      expect(checkBytes.json().results[0].providerOutcomes[0]).toMatchObject({
+        contacted: true, httpStatus: 200, rawResponse: JSON.stringify(poolId),
+      });
+      expect(checkedBytes).toBe(JSON.stringify(expectedBytes));
+      examplesAvailable = false;
+      const noExamples = await app.inject({
+        method: 'POST',
+        url: '/api/developer/playground/discover',
+        headers: managementHeaders,
+        payload: { listenerId: 'ergo-discovery', providerIds: ['node'] },
+      });
+      expect(noExamples.statusCode).toBe(200);
+      expect(noExamples.json().discovery.exampleWarnings).toEqual(expect.arrayContaining([
+        'No unconfirmed transaction was available for examples.',
+        'No example address was available.',
+      ]));
+      const placeholder = noExamples.json().testCases.find(
+        (testCase: { method: string }) => testCase.method === 'GET /utxo/byId/{boxId}',
+      );
+      expect(placeholder).toMatchObject({
+        inputNote: expect.stringContaining('boxId'),
+        request: { pathParameters: { boxId: '0'.repeat(64) } },
+      });
+      expect(placeholder).not.toHaveProperty('unavailableReason');
+      const placeholderResult = await app.inject({
+        method: 'POST',
+        url: '/api/developer/playground/execute',
+        headers: managementHeaders,
+        payload: {
+          listenerId: 'ergo-discovery', providerIds: ['node'],
+          testCases: [{ id: placeholder.id, request: placeholder.request }],
+        },
+      });
+      expect(placeholderResult.json().results[0].providerOutcomes[0]).toMatchObject({
+        contacted: true, httpStatus: 404,
+      });
+      expect(calls).toContain(`GET /utxo/byId/${'0'.repeat(64)}`);
+      infoBody = '[]';
+      const badTest = await app.inject({
+        method: 'POST',
+        url: '/api/listeners/ergo-discovery/endpoints/node/test',
+        headers: managementHeaders,
+      });
+      expect(badTest.statusCode).toBe(200);
+      expect(badTest.json()).toMatchObject({
+        success: false,
+        error: 'Ergo /info response must be a JSON object',
+      });
+      const badDiscovery = await app.inject({
+        method: 'POST',
+        url: '/api/developer/playground/discover',
+        headers: managementHeaders,
+        payload: { listenerId: 'ergo-discovery', providerIds: ['node'] },
+      });
+      expect(badDiscovery.statusCode).toBe(502);
+      expect(badDiscovery.json().error).toContain('valid Ergo full height');
   });
 
   it('supports an injected memory store and clears it without changing configuration', async () => {
@@ -132,9 +672,7 @@ describe('QuorumGate gateway', () => {
           headers: managementHeaders,
         })
       ).json(),
-    ).toMatchObject([
-      { endpointId: 'a', lastError: null, lastLatencyMs: expect.any(Number) },
-    ]);
+    ).toMatchObject([{ endpointId: 'a', lastError: null, lastLatencyMs: expect.any(Number) }]);
     const performance = await app.inject({
       url: '/api/listeners/preserved/performance',
       headers: managementHeaders,
@@ -159,12 +697,8 @@ describe('QuorumGate gateway', () => {
   });
 
   it('does not register playground routes outside developer mode', async () => {
-    expect(
-      (await app.inject('/api/developer/playground/status')).statusCode,
-    ).toBe(401);
-    expect(BSC_PLAYGROUND_METHOD_ALLOWLIST.has('eth_sendRawTransaction')).toBe(
-      false,
-    );
+    expect((await app.inject('/api/developer/playground/status')).statusCode).toBe(401);
+    expect(BSC_PLAYGROUND_METHOD_ALLOWLIST.has('eth_sendRawTransaction')).toBe(false);
   });
 
   it('registers authenticated playground status in developer mode', async () => {
@@ -181,9 +715,7 @@ describe('QuorumGate gateway', () => {
       },
     });
 
-    expect(
-      (await app.inject('/api/developer/playground/status')).statusCode,
-    ).toBe(401);
+    expect((await app.inject('/api/developer/playground/status')).statusCode).toBe(401);
     const authorized = await app.inject({
       url: '/api/developer/playground/status',
       headers: {
@@ -333,10 +865,7 @@ describe('QuorumGate gateway', () => {
           request.method === 'eth_getBlockByNumber' ||
           request.method === 'eth_getBlockByHash'
         ) {
-          if (
-            request.method === 'eth_getBlockByNumber' &&
-            request.params[0] === '0xf4628'
-          ) {
+          if (request.method === 'eth_getBlockByNumber' && request.params[0] === '0xf4628') {
             if (gasPrice === '0x2') {
               return {
                 body: JSON.stringify({
@@ -356,8 +885,7 @@ describe('QuorumGate gateway', () => {
             };
           }
           const isHistorical =
-            request.method === 'eth_getBlockByHash' ||
-            request.params[0] === '0x2bc';
+            request.method === 'eth_getBlockByHash' || request.params[0] === '0x2bc';
           result = {
             hash: isHistorical ? historicalHash : recentHash,
             transactions: request.params[1]
@@ -373,9 +901,7 @@ describe('QuorumGate gateway', () => {
           };
         } else if (request.method === 'eth_getLogs') {
           const filter = request.params[0] as { topics?: string[] };
-          result = filter.topics
-            ? []
-            : [{ blockHash: recentHash, address, topics: [topic] }];
+          result = filter.topics ? [] : [{ blockHash: recentHash, address, topics: [topic] }];
         } else {
           result = gasPrice;
         }
@@ -387,10 +913,7 @@ describe('QuorumGate gateway', () => {
     const providerA = await provider('0x1');
     const providerB = await provider('0x2');
     await saveListener(
-      activeListener('beta-playground', [
-        endpoint('a', providerA),
-        endpoint('b', providerB),
-      ]),
+      activeListener('beta-playground', [endpoint('a', providerA), endpoint('b', providerB)]),
     );
 
     const discover = () =>
@@ -419,9 +942,7 @@ describe('QuorumGate gateway', () => {
     );
     const future = first
       .json()
-      .testCases.find(
-        (item: { id: string }) => item.id === 'nonexistent-block-number',
-      );
+      .testCases.find((item: { id: string }) => item.id === 'nonexistent-block-number');
     expect(future.request.params).toEqual(['0xf4628', false]);
     height = 1005;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -435,10 +956,7 @@ describe('QuorumGate gateway', () => {
           testCases: [{ id: future.id, request: future.request }],
         },
       });
-      expect(execution.json().results[0].request.params).toEqual([
-        '0xf4628',
-        false,
-      ]);
+      expect(execution.json().results[0].request.params).toEqual(['0xf4628', false]);
       expect(execution.json().results[0].providerOutcomes).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ providerId: 'a', status: 'null-result' }),
@@ -461,9 +979,8 @@ describe('QuorumGate gateway', () => {
     expect(
       refreshed
         .json()
-        .testCases.find(
-          (item: { id: string }) => item.id === 'nonexistent-block-number',
-        ).request.params,
+        .testCases.find((item: { id: string }) => item.id === 'nonexistent-block-number').request
+        .params,
     ).toEqual(['0xf462d', false]);
 
     const rpcRequest = {
@@ -529,10 +1046,7 @@ describe('QuorumGate gateway', () => {
     }));
 
     await saveListener(
-      activeListener('playground', [
-        endpoint('a', providerA),
-        endpoint('b', providerB),
-      ]),
+      activeListener('playground', [endpoint('a', providerA), endpoint('b', providerB)]),
     );
 
     const response = await app.inject({
@@ -650,6 +1164,100 @@ describe('QuorumGate gateway', () => {
     expect(expired.statusCode).toBe(404);
   });
 
+  it('tests Ergo REST operations through production quorum without forwarding submissions', async () => {
+    await app.close();
+    const monitoringStore = new InMemoryMonitoringStore();
+    app = createApp({
+      repository,
+      monitoringStore,
+      config: {
+        logLevel: 'silent',
+        developerMode: true,
+        managementApi: {
+          bearerToken: 'test-secret-token-12345678901234567890',
+          allowPrivateUpstreams: true,
+        },
+      },
+    });
+    const calls: Array<{ provider: number; method?: string; url?: string; body: string }> = [];
+    const urls = await Promise.all([0, 1, 2].map(async (provider) => {
+      const server = createServer((request, response) => {
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        request.on('end', () => {
+          calls.push({
+            provider, method: request.method, url: request.url,
+            body: Buffer.concat(chunks).toString(),
+          });
+          response.setHeader('content-type', 'application/json');
+          if (request.url?.startsWith('/utxo/byId/')) {
+            response.statusCode = 404;
+            response.end('{"reason":"not found"}');
+          } else if (request.url === '/transactions/unconfirmed/tx') {
+            response.statusCode = 200;
+            response.end();
+          } else if (request.url?.startsWith('/blocks/chainSlice')) {
+            response.end(provider === 2 ? '[{"height":9}]' : '[{"height":7}]');
+          } else if (request.url === '/utils/hash/blake2b') {
+            response.end('"hash"');
+          } else {
+            response.end(JSON.stringify({ value: provider }));
+          }
+        });
+      });
+      upstreams.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+      return `http://127.0.0.1:${address.port}`;
+    }));
+    await saveListener({
+      ...activeListener('ergo-production', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', quorum: 2,
+    } as RpcListener);
+    const makeRequest = (restOperationId: string, extra: Record<string, unknown> = {}) => ({
+      method: 'REST', restOperationId, pathParameters: {}, queryParameters: {}, ...extra,
+    });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/developer/playground/test-production',
+      headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-production',
+        testCases: [
+          { id: 'matching', request: makeRequest('getChainSlice', { queryParameters: { fromHeight: '7', toHeight: '8' } }) },
+          { id: 'not-found', request: makeRequest('getBoxById', { pathParameters: { boxId: '0'.repeat(64) } }) },
+          { id: 'head', request: makeRequest('checkUnconfirmedTransaction', { pathParameters: { txId: 'tx' } }) },
+          { id: 'post', request: makeRequest('hashBlake2b', { body: '"hello"' }) },
+          { id: 'disagreement', request: makeRequest('getNodeInfo') },
+          { id: 'forward', request: makeRequest('sendTransaction', { body: '{}' }) },
+          { id: 'invalid', request: makeRequest('getBoxById', { pathParameters: { boxId: 'x/y' } }) },
+        ],
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().results).toMatchObject([
+      { testCaseId: 'matching', status: 'accepted', httpStatus: 200, rawResponse: '[{"height":7}]' },
+      { testCaseId: 'not-found', status: 'accepted', httpStatus: 404 },
+      { testCaseId: 'head', status: 'accepted', httpStatus: 200, rawResponse: '' },
+      { testCaseId: 'post', status: 'accepted', httpStatus: 200, rawResponse: '"hash"' },
+      { testCaseId: 'disagreement', status: 'rejected', httpStatus: 502 },
+      { testCaseId: 'forward', status: 'failed', transportError: 'Unsupported or forwarding-only Ergo operation' },
+      { testCaseId: 'invalid', status: 'failed', transportError: 'Invalid Ergo REST path, query, or request body' },
+    ]);
+    expect(calls.filter((call) => call.url?.startsWith('/blocks/chainSlice'))).toHaveLength(3);
+    expect(calls.filter((call) => call.url === '/utils/hash/blake2b'))
+      .toEqual(expect.arrayContaining([{ provider: 0, method: 'POST', url: '/utils/hash/blake2b', body: '"hello"' }]));
+    expect(calls.some((call) => call.url === '/transactions')).toBe(false);
+    expect(calls.filter((call) => call.method === 'HEAD')).toHaveLength(3);
+    const monitoring = await app.inject({
+      url: '/api/listeners/ergo-production/monitoring', headers: managementHeaders,
+    });
+    expect(monitoring.json().history).toHaveLength(5);
+  });
+
   it('reports completed production test cases while the batch is still running', async () => {
     await app.close();
     app = createApp({
@@ -700,21 +1308,32 @@ describe('QuorumGate gateway', () => {
     await secondRequest;
     const progressUrl =
       '/api/developer/playground/test-production/production-progress-test/progress';
-    const progress = await app.inject({ url: `${progressUrl}?after=0`, headers: managementHeaders });
+    const progress = await app.inject({
+      url: `${progressUrl}?after=0`,
+      headers: managementHeaders,
+    });
     expect(progress.statusCode).toBe(200);
     expect(progress.headers['cache-control']).toBe('no-store');
     expect(progress.json()).toMatchObject({
       nextOffset: 1,
       results: [{ testCaseId: 'first', status: 'accepted' }],
     });
-    const after = await app.inject({ url: `${progressUrl}?after=1`, headers: managementHeaders });
+    const after = await app.inject({
+      url: `${progressUrl}?after=1`,
+      headers: managementHeaders,
+    });
     expect(after.json()).toEqual({ nextOffset: 1, results: [] });
-    const invalid = await app.inject({ url: `${progressUrl}?after=-1`, headers: managementHeaders });
+    const invalid = await app.inject({
+      url: `${progressUrl}?after=-1`,
+      headers: managementHeaders,
+    });
     expect(invalid.statusCode).toBe(400);
     expect((await app.inject({ url: progressUrl })).statusCode).toBe(401);
     const final = await pending;
     expect(final.json().results).toHaveLength(2);
-    expect((await app.inject({ url: progressUrl, headers: managementHeaders })).statusCode).toBe(404);
+    expect((await app.inject({ url: progressUrl, headers: managementHeaders })).statusCode).toBe(
+      404,
+    );
   });
 
   it('evaluates production consensus for every quorum without cancelling providers or recording monitoring', async () => {
@@ -784,8 +1403,7 @@ describe('QuorumGate gateway', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const [strict, heights, errors, unsupported, invalid] =
-      response.json().results;
+    const [strict, heights, errors, unsupported, invalid] = response.json().results;
     expect(calls).toHaveLength(15);
     expect(strict.status).toBe('json-differences');
     expect(strict.normalizedDifferences.differences).not.toHaveLength(0);
@@ -870,13 +1488,12 @@ describe('QuorumGate gateway', () => {
         };
       });
 
-    const [nullProvider, providerB, providerC, failingProvider] =
-      await Promise.all([
-        upstream('null-result', null),
-        upstream('b', '0x38'),
-        upstream('c', '0x39'),
-        upstream('http-400', undefined, 400),
-      ]);
+    const [nullProvider, providerB, providerC, failingProvider] = await Promise.all([
+      upstream('null-result', null),
+      upstream('b', '0x38'),
+      upstream('c', '0x39'),
+      upstream('http-400', undefined, 400),
+    ]);
     await saveListener({
       ...activeListener('playground-accounting', [
         endpoint('a', nullProvider),
@@ -924,11 +1541,9 @@ describe('QuorumGate gateway', () => {
     expect(comparison.providerOutcomes).toHaveLength(4);
     expect(comparison.successfulResponseCount).toBe(3);
     expect(comparison.failedProviderCount).toBe(1);
-    expect(
-      comparison.providerOutcomes.map(
-        (item: { status: string }) => item.status,
-      ),
-    ).toContain('null-result');
+    expect(comparison.providerOutcomes.map((item: { status: string }) => item.status)).toContain(
+      'null-result',
+    );
     expect(comparison.providerOutcomes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -941,11 +1556,9 @@ describe('QuorumGate gateway', () => {
     );
     expect(invalid.status).toBe('unsupported-rpc-method');
     expect(invalid.providerOutcomes).toHaveLength(4);
-    expect(
-      invalid.providerOutcomes.every(
-        (item: { contacted: boolean }) => !item.contacted,
-      ),
-    ).toBe(true);
+    expect(invalid.providerOutcomes.every((item: { contacted: boolean }) => !item.contacted)).toBe(
+      true,
+    );
     expect([...calls.values()].every((count) => count === 1)).toBe(true);
 
     const monitoring = await app.inject({
@@ -1251,8 +1864,7 @@ describe('QuorumGate gateway', () => {
   });
 
   it('preserves original response bytes and requires a matching quorum', async () => {
-    const primaryBody =
-      '{ "jsonrpc" : "2.0", "id": 11, "result": {"b":2,"a":1} }\n';
+    const primaryBody = '{ "jsonrpc" : "2.0", "id": 11, "result": {"b":2,"a":1} }\n';
     const primary = await startUpstream(() => ({ body: primaryBody }));
     const validator = await startUpstream(() => ({
       body: '{"result":{"a":1,"b":2},"id":11,"jsonrpc":"2.0"}',
@@ -1273,10 +1885,7 @@ describe('QuorumGate gateway', () => {
     expect(success.body).toBe(primaryBody);
 
     await saveListener(
-      activeListener('strict', [
-        endpoint('p', primary),
-        endpoint('v1', disagreement),
-      ]),
+      activeListener('strict', [endpoint('p', primary), endpoint('v1', disagreement)]),
     );
     const failure = await rpc('strict');
     expect(failure.json().error.code).toBe(-32001);
@@ -1305,18 +1914,14 @@ describe('QuorumGate gateway', () => {
         headers: { 'content-type': 'application/json' },
         body,
       });
-    const single = await post(
-      '{"jsonrpc":"2.0","method":"eth_chainId","id":"one"}',
-    );
+    const single = await post('{"jsonrpc":"2.0","method":"eth_chainId","id":"one"}');
     expect(await single.json()).toEqual({
       jsonrpc: '2.0',
       id: 'one',
       result: '0x38',
     });
     const one = await post('[{"jsonrpc":"2.0","method":"eth_chainId","id":0}]');
-    expect(await one.json()).toEqual([
-      { jsonrpc: '2.0', id: 0, result: '0x38' },
-    ]);
+    expect(await one.json()).toEqual([{ jsonrpc: '2.0', id: 0, result: '0x38' }]);
     const mixed = await post(
       JSON.stringify([
         { jsonrpc: '2.0', method: 'eth_chainId', id: 'ok' },
@@ -1330,12 +1935,7 @@ describe('QuorumGate gateway', () => {
       id: unknown;
       error?: { code: number };
     }>;
-    expect(responses.map((response) => response.id)).toEqual([
-      'ok',
-      42,
-      null,
-      null,
-    ]);
+    expect(responses.map((response) => response.id)).toEqual(['ok', 42, null, null]);
     expect(responses.slice(1).map((response) => response.error?.code)).toEqual([
       -32601, -32602, -32600,
     ]);
@@ -1375,9 +1975,7 @@ describe('QuorumGate gateway', () => {
     ).json();
     expect(result[0].error.code).toBe(-32600);
     expect(result[1].id).toBe(7);
-    expect(
-      (await post('[{"jsonrpc":"2.0","method":"eth_chainId"}]')).statusCode,
-    ).toBe(204);
+    expect((await post('[{"jsonrpc":"2.0","method":"eth_chainId"}]')).statusCode).toBe(204);
   });
 
   it('does not record successful requests or body-limit rejections', async () => {
@@ -1473,9 +2071,7 @@ describe('QuorumGate gateway', () => {
       });
     expect((await post(5)).json().error.code).toBe(-32600);
     const responses = (await post(4)).json();
-    expect(responses.map((response: { id: number }) => response.id)).toEqual([
-      0, 1, 2, 3,
-    ]);
+    expect(responses.map((response: { id: number }) => response.id)).toEqual([0, 1, 2, 3]);
     expect(maximum).toBeLessThanOrEqual(2);
     expect(maximum).toBeGreaterThan(1);
   });
@@ -1494,10 +2090,7 @@ describe('QuorumGate gateway', () => {
     const first = await startUpstream(makeReply('0x1'));
     const second = await startUpstream(makeReply('0x2'));
     await saveListener({
-      ...activeListener('batch-quorum', [
-        endpoint('a', first),
-        endpoint('b', second),
-      ]),
+      ...activeListener('batch-quorum', [endpoint('a', first), endpoint('b', second)]),
       diagnosticResponses: true,
     });
     const response = await app.inject({
@@ -1533,9 +2126,7 @@ describe('QuorumGate gateway', () => {
     // Regression fixtures: observed discrepancies ranged from a single byte
     // to hundreds of thousands of bytes for the same historical block.
     const sizes = ['0x1', '0x2', '0x30450'];
-    const urls = await Promise.all(
-      sizes.map((size) => startUpstream(makeReply(size))),
-    );
+    const urls = await Promise.all(sizes.map((size) => startUpstream(makeReply(size))));
     await saveListener({
       ...activeListener(
         'block-size',
@@ -1582,28 +2173,17 @@ describe('QuorumGate gateway', () => {
       method: 'POST',
       url: '/rpc/block-disagree',
       headers: { 'content-type': 'application/json' },
-      payload:
-        '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["0x1b4",true],"id":11}',
+      payload: '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["0x1b4",true],"id":11}',
     });
     expect(result.json().error).toBeDefined();
     expect(result.json().error.data.agreeing).toBe(2);
   });
 
   it('waits for BSC height votes and returns the original selected response', async () => {
-    const values = [
-      '0x844e7ed',
-      '0x844e7ed',
-      '0x844e7ec',
-      '0x844e7ec',
-      '0x844e7eb',
-    ];
-    const bodies = values.map(
-      (value) => `{ "jsonrpc": "2.0", "id": 11, "result": "${value}" }\n`,
-    );
+    const values = ['0x844e7ed', '0x844e7ed', '0x844e7ec', '0x844e7ec', '0x844e7eb'];
+    const bodies = values.map((value) => `{ "jsonrpc": "2.0", "id": 11, "result": "${value}" }\n`);
     const urls = await Promise.all(
-      bodies.map((body, index) =>
-        startUpstream(() => ({ body }), index === 4 ? 120 : 0),
-      ),
+      bodies.map((body, index) => startUpstream(() => ({ body }), index === 4 ? 120 : 0)),
     );
     await saveListener({
       ...activeListener(
@@ -1633,9 +2213,7 @@ describe('QuorumGate gateway', () => {
       '{"jsonrpc":"2.0","id":11,"result":"0x01"}',
     ];
     const urls = await Promise.all(
-      replies.map((body, index) =>
-        startUpstream(() => ({ body }), index === 4 ? 500 : 0),
-      ),
+      replies.map((body, index) => startUpstream(() => ({ body }), index === 4 ? 500 : 0)),
     );
     await saveListener({
       ...activeListener(
@@ -1663,9 +2241,7 @@ describe('QuorumGate gateway', () => {
       { status: 503, body: 'unavailable' },
     ];
     const urls = await Promise.all(
-      replies.map((reply, index) =>
-        startUpstream(() => reply, index < 2 ? 0 : 50),
-      ),
+      replies.map((reply, index) => startUpstream(() => reply, index < 2 ? 0 : 50)),
     );
     await saveListener({
       ...activeListener(
@@ -1729,11 +2305,7 @@ describe('QuorumGate gateway', () => {
     });
     expect(response.json()).toHaveLength(4);
     expect(
-      response
-        .json()
-        .every(
-          (item: { error: { code: number } }) => item.error.code === -32001,
-        ),
+      response.json().every((item: { error: { code: number } }) => item.error.code === -32001),
     ).toBe(true);
     expect(Date.now() - started).toBeLessThan(600);
     expect(dispatched).toBe(1);
@@ -1747,10 +2319,7 @@ describe('QuorumGate gateway', () => {
       body: '{"jsonrpc":"2.0","id":17,"result":"0x38"}',
     }));
     await saveListener(
-      activeListener('primary-down', [
-        endpoint('p', badPrimary),
-        endpoint('v', validator),
-      ]),
+      activeListener('primary-down', [endpoint('p', badPrimary), endpoint('v', validator)]),
     );
     const response = await rpc('primary-down');
     expect(response.json().error.code).toBe(-32001);
@@ -1767,13 +2336,9 @@ describe('QuorumGate gateway', () => {
       '{"id":11,"jsonrpc":"2.0","result":{"b":3,"a":1}}',
     ];
     const urls = await Promise.all(
-      bodies.map((body, index) =>
-        startUpstream(() => ({ body }), index === 0 ? 80 : 0),
-      ),
+      bodies.map((body, index) => startUpstream(() => ({ body }), index === 0 ? 80 : 0)),
     );
-    const endpoints = urls.map((url, index) =>
-      endpoint(String.fromCharCode(97 + index), url),
-    );
+    const endpoints = urls.map((url, index) => endpoint(String.fromCharCode(97 + index), url));
     await saveListener({ ...activeListener('majority', endpoints), quorum: 3 });
     expect((await rpc('majority')).body).toBe(bodyA);
     const monitoring = await app.inject({
@@ -1794,11 +2359,7 @@ describe('QuorumGate gateway', () => {
     expect((await rpc('majority')).json().error.data.groups).toEqual([2, 2]);
     const four = await startUpstream(() => ({ body: bodies[1] }));
     await saveListener({
-      ...activeListener('majority', [
-        ...endpoints.slice(0, 3),
-        endpoint('d', four),
-        endpoints[4],
-      ]),
+      ...activeListener('majority', [...endpoints.slice(0, 3), endpoint('d', four), endpoints[4]]),
       quorum: 4,
     });
     expect((await rpc('majority')).body).toBe(bodyA);
@@ -1817,10 +2378,7 @@ describe('QuorumGate gateway', () => {
           delayMs = 800;
         }
 
-        return startUpstream(
-          () => ({ body: index === 0 ? firstBody : otherBody }),
-          delayMs,
-        );
+        return startUpstream(() => ({ body: index === 0 ? firstBody : otherBody }), delayMs);
       }),
     );
     await saveListener({
@@ -1841,9 +2399,7 @@ describe('QuorumGate gateway', () => {
       calls++;
       return { body: '{"jsonrpc":"2.0","id":11,"result":"a","result":"b"}' };
     });
-    await saveListener(
-      activeListener('strict-duplicates', [endpoint('a', url)]),
-    );
+    await saveListener(activeListener('strict-duplicates', [endpoint('a', url)]));
     const invoke = (payload: string) =>
       app.inject({
         method: 'POST',
@@ -1853,16 +2409,12 @@ describe('QuorumGate gateway', () => {
       });
     expect(
       (
-        await invoke(
-          '{"jsonrpc":"2.0","id":11,"method":"eth_chainId","method":"eth_chainId"}',
-        )
+        await invoke('{"jsonrpc":"2.0","id":11,"method":"eth_chainId","method":"eth_chainId"}')
       ).json().error.code,
     ).toBe(-32700);
     expect(
       (
-        await invoke(
-          '[{"jsonrpc":"2.0","id":11,"method":"eth_chainId","method":"eth_chainId"}]',
-        )
+        await invoke('[{"jsonrpc":"2.0","id":11,"method":"eth_chainId","method":"eth_chainId"}]')
       ).json()[0].error.code,
     ).toBe(-32600);
     expect(calls).toBe(0);
@@ -1990,9 +2542,7 @@ describe('QuorumGate gateway', () => {
     expect(repository.listListeners()[0].endpoints[0]).toMatchObject({
       authentication: { type: 'bearer', token: 'secret' },
     });
-    expect(repository.listListeners()[0].endpoints[0]).not.toHaveProperty(
-      'role',
-    );
+    expect(repository.listListeners()[0].endpoints[0]).not.toHaveProperty('role');
     const invalid = {
       ...legacy,
       quorum: 1,
@@ -2052,8 +2602,7 @@ describe('QuorumGate gateway', () => {
     });
     const limited = limitedApp(2);
     try {
-      const requestBody =
-        '{ "method":"eth_chainId", "jsonrpc":"2.0", "id":11 }';
+      const requestBody = '{ "method":"eth_chainId", "jsonrpc":"2.0", "id":11 }';
       const start = Date.now();
       const response = await limited.inject({
         method: 'POST',
@@ -2085,10 +2634,7 @@ describe('QuorumGate gateway', () => {
   it('uses one deadline for queued and active endpoints and fails early when quorum becomes impossible', async () => {
     const slow = await Promise.all(
       [0, 1, 2, 3, 4].map(() =>
-        startUpstream(
-          () => ({ body: '{"jsonrpc":"2.0","id":11,"result":"ok"}' }),
-          70,
-        ),
+        startUpstream(() => ({ body: '{"jsonrpc":"2.0","id":11,"result":"ok"}' }), 70),
       ),
     );
     await saveListener({
@@ -2199,9 +2745,7 @@ describe('QuorumGate gateway', () => {
       });
       expect(metrics.queueWaitCount).toBeGreaterThan(0);
       expect(metrics.queueWaitAverageMs).toBeGreaterThan(0);
-      expect(metrics.queueWaitMaxMs).toBeGreaterThanOrEqual(
-        metrics.queueWaitAverageMs,
-      );
+      expect(metrics.queueWaitMaxMs).toBeGreaterThanOrEqual(metrics.queueWaitAverageMs);
       expect(metrics.utilization).toBeGreaterThan(0);
       expect(metrics.utilization).toBeLessThanOrEqual(1);
     } finally {
@@ -2219,10 +2763,7 @@ describe('QuorumGate gateway', () => {
       250,
     );
     await saveListener({
-      ...activeListener('timeouts', [
-        endpoint('p', primary),
-        endpoint('v', validator),
-      ]),
+      ...activeListener('timeouts', [endpoint('p', primary), endpoint('v', validator)]),
       timeoutMs: 100,
     });
     const response = await rpc('timeouts');
@@ -2240,8 +2781,7 @@ describe('QuorumGate gateway', () => {
       method: 'POST',
       url: '/rpc/readonly',
       headers: { 'content-type': 'application/json' },
-      payload:
-        '{"jsonrpc":"2.0","method":"eth_sendRawTransaction","params":["0xdead"],"id":1}',
+      payload: '{"jsonrpc":"2.0","method":"eth_sendRawTransaction","params":["0xdead"],"id":1}',
     });
     expect(response.json().error.code).toBe(-32601);
     expect(response.json().id).toBe(1);
@@ -2289,19 +2829,13 @@ describe('QuorumGate gateway', () => {
       body: '{"jsonrpc":"2.0","id":11,"result":"0x99"}',
     }));
     await saveListener(
-      activeListener('snapshot', [
-        endpoint('p', primary),
-        endpoint('v', oldValidator),
-      ]),
+      activeListener('snapshot', [endpoint('p', primary), endpoint('v', oldValidator)]),
     );
 
     const request = rpc('snapshot');
     await new Promise((resolve) => setTimeout(resolve, 10));
     await saveListener(
-      activeListener('snapshot', [
-        endpoint('p', primary),
-        endpoint('v', newValidator),
-      ]),
+      activeListener('snapshot', [endpoint('p', primary), endpoint('v', newValidator)]),
     );
     expect((await request).json().result).toBe('0x38');
     expect(oldValidatorCalls).toBe(1);
@@ -2361,15 +2895,24 @@ describe('QuorumGate gateway', () => {
     };
     await saveListener(activeListener('config', [authenticatedEndpoint]));
     expect((await app.inject('/api/listener-config')).statusCode).toBe(401);
-    const read = await app.inject({ url: '/api/listener-config', headers: managementHeaders });
+    const read = await app.inject({
+      url: '/api/listener-config',
+      headers: managementHeaders,
+    });
     expect(read.headers['cache-control']).toBe('no-store');
     const snapshot = read.json();
-    expect(snapshot.configuration.listeners[0].endpoints[0].authentication)
-      .toEqual({ type: 'basic', username: 'name', password: 'pass' });
-    const put = (text: string, revision = snapshot.revision) => app.inject({
-      method: 'PUT', url: '/api/listener-config', headers: managementHeaders,
-      payload: { revision, text },
+    expect(snapshot.configuration.listeners[0].endpoints[0].authentication).toEqual({
+      type: 'basic',
+      username: 'name',
+      password: 'pass',
     });
+    const put = (text: string, revision = snapshot.revision) =>
+      app.inject({
+        method: 'PUT',
+        url: '/api/listener-config',
+        headers: managementHeaders,
+        payload: { revision, text },
+      });
     const invalid = structuredClone(snapshot.configuration);
     invalid.listeners[0].endpoints = 'not an array';
     expect((await put(JSON.stringify(invalid))).statusCode).toBe(400);
@@ -2389,23 +2932,35 @@ describe('QuorumGate gateway', () => {
     expect(saved.headers['cache-control']).toBe('no-store');
     expect(repository.listListeners()[0]).toMatchObject({
       name: 'Updated',
-      endpoints: [{ authentication: { type: 'basic', username: 'name', password: 'new-password' } }],
+      endpoints: [
+        {
+          authentication: {
+            type: 'basic',
+            username: 'name',
+            password: 'new-password',
+          },
+        },
+      ],
     });
     expect((await put(JSON.stringify(snapshot.configuration))).statusCode).toBe(409);
     expect(repository.listListeners()[0].name).toBe('Updated');
-    expect((await put(JSON.stringify({ version: 2, listeners: [] }), saved.json().revision)).statusCode).toBe(200);
+    expect(
+      (await put(JSON.stringify({ version: 2, listeners: [] }), saved.json().revision)).statusCode,
+    ).toBe(200);
     expect(repository.listListeners()).toEqual([]);
   });
 
   it('allows unchanged migrated invalid listeners while editing other configuration', async () => {
-    repository.saveListeners([{
-      ...activeListener('legacy-config', [
-        endpoint('a', 'https://a.example'),
-        endpoint('b', 'https://b.example'),
-      ]),
-      quorum: 1,
-      blockchain: 'bsc',
-    }]);
+    repository.saveListeners([
+      {
+        ...activeListener('legacy-config', [
+          endpoint('a', 'https://a.example'),
+          endpoint('b', 'https://b.example'),
+        ]),
+        quorum: 1,
+        blockchain: 'bsc',
+      },
+    ]);
     const migratedApp = createApp({
       repository,
       config: {
@@ -2417,7 +2972,10 @@ describe('QuorumGate gateway', () => {
       },
     });
     try {
-      const read = await migratedApp.inject({ url: '/api/listener-config', headers: managementHeaders });
+      const read = await migratedApp.inject({
+        url: '/api/listener-config',
+        headers: managementHeaders,
+      });
       const snapshot = read.json();
       const listener = snapshot.configuration.listeners[0];
       snapshot.configuration.listeners[0] = {
@@ -2431,7 +2989,10 @@ describe('QuorumGate gateway', () => {
         method: 'PUT',
         url: '/api/listener-config',
         headers: managementHeaders,
-        payload: { revision: snapshot.revision, text: JSON.stringify(snapshot.configuration) },
+        payload: {
+          revision: snapshot.revision,
+          text: JSON.stringify(snapshot.configuration),
+        },
       });
       if (saved.statusCode !== 200) {
         throw new Error(saved.body);
@@ -2456,9 +3017,7 @@ describe('QuorumGate gateway', () => {
       timeoutMs = 2000,
     ) {
       const urls = await Promise.all(
-        votes.map((vote, index) =>
-          startUpstream(() => reply(vote), delays[index]),
-        ),
+        votes.map((vote, index) => startUpstream(() => reply(vote), delays[index])),
       );
       await saveListener({
         ...activeListener(
@@ -2526,12 +3085,7 @@ describe('QuorumGate gateway', () => {
     });
 
     it('counts queued endpoints as remaining votes', async () => {
-      const { body } = await verify(
-        'queued',
-        ['X', 'X', 'Y', 'X', 'X'],
-        [20, 20, 20, 20, 20],
-        2,
-      );
+      const { body } = await verify('queued', ['X', 'X', 'Y', 'X', 'X'], [20, 20, 20, 20, 20], 2);
       expect(body.result).toBe('X');
     });
   });
@@ -2589,7 +3143,7 @@ describe('QuorumGate gateway', () => {
         const body = Buffer.concat(chunks).toString('utf8');
         onEvent?.('start');
         response.once('close', () => onEvent?.('close'));
-        const result = respond(JSON.parse(body), request.headers, body);
+        const result = respond(body ? JSON.parse(body) : undefined, request.headers, body);
         setTimeout(() => {
           response.statusCode = result.status ?? 200;
           response.setHeader('content-type', 'application/json');
@@ -2598,9 +3152,7 @@ describe('QuorumGate gateway', () => {
       });
     });
     upstreams.push(server);
-    await new Promise<void>((resolve) =>
-      server.listen(0, '127.0.0.1', resolve),
-    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') {
       throw new Error('No test port');
@@ -2636,10 +3188,7 @@ function endpoint(id: string, url: string) {
   return { id, name: id, url, enabled: true };
 }
 
-function activeListener(
-  slug: string,
-  endpoints: ReturnType<typeof endpoint>[],
-) {
+function activeListener(slug: string, endpoints: ReturnType<typeof endpoint>[]) {
   return {
     id: slug,
     slug,

@@ -14,6 +14,7 @@ export interface MonitoringEvent {
   blockchain: string;
   method: string | null;
   consensusStrategy: string;
+  executionMode?: 'quorum-verified' | 'single-provider-forwarded';
   quorum: number;
   totalProviders: number;
   agreeingProviders: number;

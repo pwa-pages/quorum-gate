@@ -1,6 +1,7 @@
 import { parseTree } from 'jsonc-parser';
 import {
   canonicalJson,
+  canonicalLosslessJson,
   canonicalValidatedJson,
   findJsonTreeNodes,
   jsonStructurallyEqual,
@@ -101,6 +102,41 @@ describe('strict JSON utilities', () => {
     expect(parseStrictJson('1.000e2')).toBe(100);
     expect(parseStrictJson('9007199254740991')).toBe(Number.MAX_SAFE_INTEGER);
     expect(parseStrictJson('0e9999')).toBe(0);
+  });
+
+  it('compares lossless nested JSON numbers without converting them to Number', () => {
+    expect(canonicalLosslessJson('9007199254740991')).toBe(
+      '9007199254740991',
+    );
+    expect(canonicalLosslessJson('9007199254740992')).toBe(
+      '9007199254740992',
+    );
+    expect(canonicalLosslessJson('9223372036854775807')).toBe(
+      '9223372036854775807',
+    );
+    expect(canonicalLosslessJson('-9223372036854775808')).toBe(
+      '-9223372036854775808',
+    );
+
+    const first = canonicalLosslessJson(
+      '{"nested":[{"amount":9007199254740992}],"text":"9007199254740992"}',
+    );
+    const same = canonicalLosslessJson(
+      '{"text":"9007199254740992","nested":[{"amount":9007199254740992}]}',
+    );
+    const different = canonicalLosslessJson(
+      '{"nested":[{"amount":9007199254740993}],"text":"9007199254740992"}',
+    );
+    expect(first).toBe(same);
+    expect(first).not.toBe(different);
+    expect(first).not.toBe(canonicalLosslessJson('"9007199254740992"'));
+  });
+
+  it('rejects malformed or duplicate-key documents during lossless comparison', () => {
+    expect(() => canonicalLosslessJson('{"value":1,}')).toThrow();
+    expect(() => canonicalLosslessJson('{"value":1,"value":2}')).toThrow(
+      'Duplicate JSON object key',
+    );
   });
 
   it('normalizes deterministically, idempotently, and only by explicit rules', () => {

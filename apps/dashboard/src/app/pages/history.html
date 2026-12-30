@@ -20,11 +20,11 @@
   @if (statistics(); as stats) {
   <div class="card-metrics stats">
     <div>
-      <span>Successful quorum</span
+      <span>Successful requests</span
       ><strong>{{ stats.successfulVerifications }}</strong>
     </div>
     <div>
-      <span>Failed quorum</span><strong>{{ stats.failedVerifications }}</strong>
+      <span>Failed requests</span><strong>{{ stats.failedVerifications }}</strong>
     </div>
     <div>
       <span>Rejected requests</span
@@ -53,6 +53,12 @@
     <h3>Request #{{ record.id }}</h3>
     <p>
       {{ record.timestamp | date: 'medium' }} · {{ requestOutcome(record) }}
+    </p>
+    <p>
+      Execution mode:
+      {{ record.executionMode === 'single-provider-forwarded'
+      ? 'single-provider forwarding (not quorum verified)'
+      : 'quorum verification' }}
     </p>
     @if (record.method) {
     <p>Method: {{ record.method }}</p>
@@ -172,8 +178,8 @@
         (change)="outcomeFilter.set(outcome.value); resetHistory()"
       >
         <option value="all">All outcomes</option>
-        <option value="success">Quorum met</option>
-        <option value="failed">Quorum failed</option>
+        <option value="success">Successful</option>
+        <option value="failed">Failed</option>
         <option value="rejected">Rejected</option>
       </select>
     </label>
@@ -249,10 +255,14 @@
             </span>
           </td>
           <td>
+            @if (record.executionMode === 'single-provider-forwarded') {
+            Single-provider forwarding
+            } @else {
             {{ record.agreeingProviders }} / {{ record.totalProviders }} {{
             record.details?.consensus?.agreement === 'support' ? (record.success
             ? 'providers support the selected height' : 'providers support a
             selected height') : 'providers agree exactly' }}
+            }
           </td>
           <td>{{ record.durationMs | number: '1.0-0' }} ms</td>
           <td><time>{{ record.timestamp | date: 'medium' }}</time></td>

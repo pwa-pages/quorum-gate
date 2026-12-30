@@ -8,6 +8,8 @@
     "test:package-runtime": "node --test scripts/package-runtime.test.cjs"
   },
   "dependencies": {
+    "@fleet-sdk/crypto": "0.11.0",
+    "@fleet-sdk/serializer": "0.11.0",
     "@angular/common": "22.1.8",
     "@angular/compiler": "22.1.8",
     "@angular/core": "22.1.8",

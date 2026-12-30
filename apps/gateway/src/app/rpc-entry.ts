@@ -108,6 +108,7 @@ export class RpcEntryProcessor {
         blockchain: snapshot.blockchain,
         method: verification.method,
         consensusStrategy: verification.consensusStrategy,
+        executionMode: 'quorum-verified',
         quorum: snapshot.quorum,
         totalProviders: endpoints.length,
         agreeingProviders: verification.agreeingProviders,

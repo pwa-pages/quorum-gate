@@ -1,7 +1,7 @@
-export type BlockchainId = 'bsc';
+export type BlockchainId = 'bsc' | 'ergo';
 
 export interface EndpointAuthentication {
-  type: 'bearer' | 'basic';
+  type: 'bearer' | 'basic' | 'api-key';
   token?: string;
   username?: string;
   password?: string;
@@ -12,6 +12,7 @@ export interface UpstreamEndpoint {
   name: string;
   url: string;
   enabled: boolean;
+  transactionSubmissionEnabled?: boolean;
   authentication?: EndpointAuthentication;
   authenticationConfigured?: boolean;
   authenticationType?: EndpointAuthentication['type'];
@@ -57,6 +58,7 @@ export interface VerificationRecord {
   timestamp: string;
   success: boolean;
   outcome?: 'success' | 'failed' | 'rejected';
+  executionMode?: 'quorum-verified' | 'single-provider-forwarded';
   batchId?: string | null;
   method?: string | null;
   errorCode?: number | null;
@@ -167,6 +169,7 @@ export interface RequestPerformanceSample {
   enabledProviders: number;
   configurationRevision: string;
   outcome: 'success' | 'failed' | 'rejected';
+  executionMode?: 'quorum-verified' | 'single-provider-forwarded';
   requestDurationMs: number;
   validationDurationMs: number | null;
   timeToQuorumMs: number | null;
