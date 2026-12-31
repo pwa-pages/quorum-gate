@@ -6,7 +6,7 @@
   "monitoringRetention": 1,
   "managementApi": {
     "bearerToken": "testtesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttesttest",
-    "allowPrivateUpstreams": false
+    "allowPrivateUpstreams": true
   },
   "maxRequestBytes": 1048576,
   "maxResponseBytes": 33554432,

@@ -211,6 +211,24 @@ transaction submission is never included. The `x-quorumgate-verification`
 response header identifies accepted and rejected Ergo quorum decisions,
 including quorum-verified HTTP 404 responses.
 
+REST request history includes the incoming path and attempted upstream URLs,
+independently of response diagnostics. Sensitive components are redacted:
+listener slugs, provider hostnames and base paths, string path parameters,
+provider query values, and any request parameter matching known credentials.
+Redirect targets are redacted; requests not attempted have no upstream URL.
+
+For Ergo `GET /info`, Quorum-Relative Minimum waits for all providers, finds
+the quorum-th highest reported height, and selects the lowest height no more
+than two blocks behind it. This conservative policy preserves slightly lagging
+providers while reducing the influence of severely lagging providers. Two
+blocks correspond to approximately four minutes of expected Ergo block
+production; this is an initial operational policy, not a statistically derived
+threshold. The returned body is the selected provider's unchanged response.
+Height-based selection does not establish agreement on block identity,
+guarantee indexed transaction availability, or verify other response fields.
+The response includes
+`x-quorumgate-verification-scope: fullHeight-selection`.
+
 Discovery keeps the configured historical reference for block and transaction
 cases separate from a recent logs reference, initially about ten blocks behind
 the current height. It searches up to five earlier blocks for a matching log and

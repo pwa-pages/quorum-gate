@@ -8,6 +8,7 @@ import {
   type MonitoringEvent,
 } from './monitoring-store';
 import { GatewayRepository } from './repository';
+import { boundedDetails } from './monitoring-store-helpers';
 
 function provider(
   id: string,
@@ -51,6 +52,40 @@ function event(overrides: Partial<MonitoringEvent> = {}): MonitoringEvent {
 }
 
 describe('in-memory monitoring store', () => {
+  it('bounds stored REST URLs and marks truncated values', () => {
+    const url = '/rest/[redacted]/' + '1'.repeat(MONITORING_LIMITS.requestUrlLength);
+    const details = boundedDetails({
+      restRequest: { method: 'GET', incomingPath: url },
+      groups: [],
+      outcomes: [{ endpointId: 'provider', status: 'response', upstreamUrls: Array(6).fill(url) }],
+    });
+    expect(details?.restRequest?.incomingPath.endsWith('... [truncated]')).toBe(true);
+    expect(details?.outcomes[0].upstreamUrls).toHaveLength(4);
+    expect(details?.outcomes[0].upstreamUrls?.[0].endsWith('... [truncated]')).toBe(true);
+  });
+
+  it('retains bounded height selection diagnostics without arbitrary extra data', () => {
+    const details = boundedDetails({
+      groups: [], outcomes: [],
+      consensus: {
+        strategy: 'ergo-quorum-relative-minimum', agreement: 'support',
+        requiredQuorum: 2, validResponses: 2, decision: 'accepted',
+        diagnostics: {
+          reportedHeights: { a: '100', b: '101' },
+          selectedHeight: '100', referenceHeight: '101', heightTolerance: '2',
+          minimumAcceptableHeight: '99', heightDeficits: { a: '1', b: '0' },
+          includedEndpoints: ['a', 'b'], excludedEndpoints: ['c'],
+          invalidEndpoints: ['d'], extra: 'not retained',
+        },
+      },
+    });
+    expect(details?.consensus?.diagnostics).toEqual({
+      reportedHeights: { a: '100', b: '101' },
+      selectedHeight: '100', referenceHeight: '101', heightTolerance: '2', minimumAcceptableHeight: '99',
+      heightDeficits: { a: '1', b: '0' }, includedEndpoints: ['a', 'b'], excludedEndpoints: ['c'], invalidEndpoints: ['d'],
+    });
+  });
+
   it('records windowed request and provider statistics without retaining payloads', () => {
     const store = new InMemoryMonitoringStore();
     store.record(event());

@@ -459,6 +459,10 @@
                   <strong class="result-status consensus-status" [attr.data-status]="evaluation.state">{{ evaluation.state }}</strong> · Strategy:
                   {{ evaluation.strategy }} · Quorum: {{ evaluation.quorum }}
                 </p>
+                @if (evaluation.strategy === 'ergo-quorum-relative-minimum') {
+                <p>Height-based selection only. Deficits are reference height minus reported height; negative values are ahead. Other fields are not quorum-verified, and excluded providers are not necessarily unhealthy.</p>
+                <pre>{{ evaluation.diagnostics | json }}</pre>
+                }
                 <p>
                   Supporting providers:
                   @for (providerId of evaluation.supportingEndpoints; track providerId; let last = $last) {

@@ -47,11 +47,20 @@ export default [
               ],
             },
             {
+              sourceTag: 'scope:blockchain-ergo',
+              onlyDependOnLibsWithTags: [
+                'scope:blockchain',
+                'scope:core',
+                'scope:shared',
+              ],
+            },
+            {
               sourceTag: 'scope:gateway',
               onlyDependOnLibsWithTags: [
                 'scope:core',
                 'scope:blockchain',
                 'scope:blockchain-bsc',
+                'scope:blockchain-ergo',
                 'scope:shared',
               ],
             },

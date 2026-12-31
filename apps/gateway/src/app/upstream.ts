@@ -76,6 +76,7 @@ export async function requestUpstream(
     onStatus?: (statusCode: number) => void;
     acceptStatuses?: readonly number[];
     followRedirects?: boolean;
+    onRequestUrl?: (url: URL, redirect: number) => void;
   },
 ): Promise<UpstreamResult> {
   const start = performance.now();
@@ -93,6 +94,7 @@ export async function requestUpstream(
       : undefined;
   for (let redirects = 0; ; redirects++) {
     requestOptions.signal?.throwIfAborted();
+    requestOptions.onRequestUrl?.(url, redirects);
     const response = await requestOnce(url, requestOptions.body ?? '', auth, {
       method: requestOptions.method,
       timeoutMs: requestOptions.timeoutMs,

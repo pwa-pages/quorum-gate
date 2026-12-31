@@ -42,6 +42,7 @@ export interface RestProviderRequest {
   query: URLSearchParams;
   body?: string;
   followRedirects?: boolean;
+  onRequestUrl?: (url: URL, redirect: number) => void;
 }
 
 export class RpcVerificationService {

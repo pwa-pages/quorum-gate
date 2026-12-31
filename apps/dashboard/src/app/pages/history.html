@@ -56,11 +56,20 @@
     </p>
     <p>
       Execution mode:
-      {{ record.executionMode === 'single-provider-forwarded'
+      {{ record.details?.consensus?.strategy === 'ergo-quorum-relative-minimum'
+      ? 'height-based quorum selection (other fields are not verified)'
+      : record.executionMode === 'single-provider-forwarded'
       ? 'single-provider forwarding (not quorum verified)'
       : 'quorum verification' }}
     </p>
-    @if (record.method) {
+    @if (record.details?.restRequest; as restRequest) {
+    <h4>Request details</h4>
+    <p>HTTP method: {{ restRequest.method }}</p>
+    <p>Incoming path (before normalization): {{ restRequest.incomingPath }}</p>
+    <p>Resolved operation: {{ record.method }}</p>
+    <p>Execution strategy: {{ record.details.consensus?.strategy ?? (record.executionMode === 'single-provider-forwarded' ? 'single-provider-forward' : 'unavailable') }}</p>
+    <p class="muted">Listener slugs, provider hostnames, base paths, string path parameters and sensitive query values are redacted. URLs are shown only for provider attempts.</p>
+    } @else if (record.method) {
     <p>Method: {{ record.method }}</p>
     } @if (record.errorCode !== null && record.errorCode !== undefined) {
     <p>JSON-RPC error: {{ record.errorCode }}</p>
@@ -78,7 +87,9 @@
       Selected: {{ endpointName(record, consensus.selectedEndpoint) }} } @if
       (consensus.rejectionReason) { · {{ consensus.rejectionReason }} }
     </p>
-    @if (consensus.agreement === 'support' && consensus.decision === 'accepted')
+    @if (consensus.strategy === 'ergo-quorum-relative-minimum') {
+    <p>Only reported heights were used for selection. Deficits are reference height minus reported height; negative values are ahead. Other fields are not quorum-verified; excluded providers are not necessarily unhealthy.</p>
+    } @else if (consensus.agreement === 'support' && consensus.decision === 'accepted')
     {
     <p>
       {{ record.agreeingProviders }} endpoints support the selected height; they
@@ -87,7 +98,8 @@
     } @if (consensus.agreement === 'support') {
     <pre class="agreed-json">{{ consensus.diagnostics | json }}</pre>
     } }
-    <h4>Exact response groups</h4>
+    @if (record.executionMode !== 'single-provider-forwarded') {
+    <h4>{{ details.consensus?.strategy === 'ergo-quorum-relative-minimum' ? 'Eligible height group' : 'Exact response groups' }}</h4>
     @for (group of details.groups; track $index) {
     <p>
       Group {{ $index + 1 }}{{ record.success && $index === 0 &&
@@ -97,12 +109,20 @@
     } @empty {
     <p>No validated response groups.</p>
     }
+    }
     <h4>Endpoint outcomes</h4>
     @for (outcome of details.outcomes; track outcome.endpointId) {
     <p>
       {{ endpointName(record, outcome.endpointId) }}: {{
-      outcomeLabel(outcome.status) }}
+      details.consensus?.strategy === 'ergo-quorum-relative-minimum' && outcome.status === 'unresolved'
+        ? (details.consensus.decision === 'accepted' ? 'Valid height below the acceptable minimum' : 'Valid height; no quorum')
+        : details.consensus?.strategy === 'ergo-quorum-relative-minimum' && outcome.status === 'matching'
+        ? 'Valid height eligible for selection'
+        : outcomeLabel(outcome.status) }}
     </p>
+    @for (url of outcome.upstreamUrls ?? []; track $index) {
+    <p>Upstream URL{{ $index > 0 ? ' (redirect)' : '' }}: {{ url }}</p>
+    }
     } @if (record.success && details.agreedResponse !== undefined) {
     <button
       type="button"
@@ -115,7 +135,7 @@
     </button>
     @if (expandedRecordId() === record.id) {
     <pre class="agreed-json">{{ formattedResponse() }}</pre>
-    } } @else if (record.success) {
+    } } @else if (record.success && record.executionMode !== 'single-provider-forwarded') {
     <p class="muted">Agreed JSON unavailable for this historical record.</p>
     } } @else {
     <p>Historical details unavailable.</p>
@@ -257,6 +277,8 @@
           <td>
             @if (record.executionMode === 'single-provider-forwarded') {
             Single-provider forwarding
+            } @else if (record.details?.consensus?.strategy === 'ergo-quorum-relative-minimum') {
+            {{ record.agreeingProviders }} / {{ record.totalProviders }} eligible for height selection
             } @else {
             {{ record.agreeingProviders }} / {{ record.totalProviders }} {{
             record.details?.consensus?.agreement === 'support' ? (record.success

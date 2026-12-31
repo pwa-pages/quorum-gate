@@ -87,7 +87,14 @@ describe('periodic monitoring persistence', () => {
     );
     try {
       store.record(
-        event({ outcome: 'failed', diagnostics: { endpoints: [] } }),
+        event({
+          outcome: 'failed', diagnostics: { endpoints: [] },
+          details: {
+            restRequest: { method: 'GET', incomingPath: '/rest/[redacted]/info' },
+            groups: [],
+            outcomes: [{ endpointId: 'provider', status: 'invalid', upstreamUrls: ['https://[redacted]/info'] }],
+          },
+        }),
       );
       expect(count(db, 'monitoring_event_snapshots')).toBe(0);
       jest.advanceTimersByTime(29_999);
@@ -111,6 +118,10 @@ describe('periodic monitoring persistence', () => {
       expect(restored.history('listener')[0]).toMatchObject({
         id: 1,
         outcome: 'failed',
+        details: {
+          restRequest: { method: 'GET', incomingPath: '/rest/[redacted]/info' },
+          outcomes: [{ endpointId: 'provider', upstreamUrls: ['https://[redacted]/info'] }],
+        },
       });
       expect(restored.providerHealth('listener')[0].endpointId).toBe(
         'provider',

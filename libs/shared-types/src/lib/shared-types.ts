@@ -84,6 +84,10 @@ export interface VerificationHistoryPage {
 
 export interface VerificationDetails {
   groups: Array<{ endpointIds: string[]; count: number }>;
+  restRequest?: {
+    method: 'GET' | 'POST' | 'HEAD';
+    incomingPath: string;
+  };
   agreedResponse?: string;
   consensus?: {
     strategy: string;
@@ -98,6 +102,7 @@ export interface VerificationDetails {
   outcomes: Array<{
     endpointId: string;
     endpointName?: string;
+    upstreamUrls?: string[];
     status:
       | 'matching'
       | 'disagreeing'

@@ -58,6 +58,7 @@ export function captureProductionTestAnalysis(
         decision: consensus.decision,
         ...(consensus.selectedEndpoint ? { selectedEndpoint: consensus.selectedEndpoint } : {}),
         ...(consensus.rejectionReason ? { rejectionReason: consensus.rejectionReason } : {}),
+        ...(consensus.diagnostics ? { diagnostics: consensus.diagnostics } : {}),
       },
     } : {}),
     providers: outcomes.map((outcome, index) => ({

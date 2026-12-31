@@ -26,6 +26,7 @@ export interface ErgoApiOperation {
   readonly responseContentType?: string;
   readonly responseSchema?: string;
   readonly executionMode: 'quorum' | 'forward';
+  readonly consensusStrategy?: 'quorum-relative-minimum';
   readonly indexingRequirement: 'none' | 'block-store' | 'utxo' | 'mempool' | 'indexer';
 }
 
@@ -280,6 +281,7 @@ export const ERGO_API_OPERATIONS: readonly ErgoApiOperation[] = Object.freeze([
     "responseContentType": "application/json",
     "responseSchema": "NodeInfo",
     "executionMode": "quorum",
+    "consensusStrategy": "quorum-relative-minimum",
     "indexingRequirement": "none"
   },
   {

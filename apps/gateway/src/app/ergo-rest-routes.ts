@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { canonicalLosslessJson, isValidQuorum, verifyQuorum } from '@quorum-gate/core';
 import { parseTree } from 'jsonc-parser';
-import { ERGO_API_OPERATIONS, findErgoApiOperation, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
+import { ERGO_API_OPERATIONS, ergoConsensusStrategy, findErgoApiOperation, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
 import type { RpcListener, UpstreamEndpoint } from '@quorum-gate/shared-types';
 
 import type { GatewayConfig } from './config';
@@ -13,6 +13,7 @@ import type { MonitoringStoreApi } from './monitoring-store';
 import type { RpcVerificationService } from './rpc-verification';
 import type { UpstreamSemaphore } from './upstream-semaphore';
 import { captureProductionTestAnalysis, PRODUCTION_ANALYSIS_HEADER } from './production-test-analysis';
+import { createRestRequestMetadata } from './rest-request-metadata';
 
 export interface ErgoRestRouteContext {
   app: FastifyInstance;
@@ -68,6 +69,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       const started = performance.now();
       const timeoutMs = listener.timeoutMs;
       const maxResponseBytes = config.maxResponseBytes;
+      const metadata = createRestRequestMetadata(operation, request.raw.url ?? request.url, listener.endpoints);
       if (operation.executionMode === 'forward') {
         const submissionProviders = listener.endpoints.filter(
           (endpoint) =>
@@ -101,6 +103,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
             monitoringStore,
             logger: app.log,
             allowPrivate: config.managementApi.allowPrivateUpstreams,
+            metadata,
           },
           reply,
         );
@@ -112,7 +115,14 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(new Error('Upstream request timed out')), timeoutMs);
+      const cancel = () => controller.abort(new Error('Client request cancelled'));
+      const close = () => { if (!reply.raw.writableEnded) {cancel();} };
+      if (operation.consensusStrategy) {
+        request.raw.once('aborted', cancel);
+        reply.raw.once('close', close);
+      }
       const group = Symbol(`ergo-rest-${operation.operationId}`);
+      const upstreamUrls = new Map<string, string[]>();
       const outcomes = await Promise.all(
         endpoints.map(async (endpoint): Promise<ProviderOutcome> => {
           let queueDurationMs: number | undefined;
@@ -127,6 +137,11 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
                     path: upstreamPath,
                     query,
                     ...(rawBody === undefined ? {} : { body: rawBody }),
+                    onRequestUrl: (url, redirect) => {
+                      const urls = upstreamUrls.get(endpoint.id) ?? [];
+                      urls.push(metadata.upstreamUrl(url, endpoint, redirect));
+                      upstreamUrls.set(endpoint.id, urls);
+                    },
                   },
                   Math.max(1, timeoutMs - (performance.now() - started)),
                   maxResponseBytes,
@@ -155,13 +170,32 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
             };
           }
         }),
-      ).finally(() => clearTimeout(timeout));
+      ).finally(() => {
+        clearTimeout(timeout);
+        request.raw.off('aborted', cancel);
+        reply.raw.off('close', close);
+      });
 
-      const valid = outcomes.filter(
+      if (controller.signal.aborted && controller.signal.reason?.message === 'Client request cancelled') {
+        return reply;
+      }
+
+      let valid = outcomes.filter(
         (outcome): outcome is ProviderOutcome & { body: string; normalized: string } =>
           outcome.status === 'valid' && outcome.body !== undefined && outcome.normalized !== undefined,
       );
-      const decision = verifyQuorum(
+      const heightStrategy = operation.consensusStrategy ? ergoConsensusStrategy(operation) : undefined;
+      if (heightStrategy) {
+        valid = valid.filter((outcome) => {
+          if (outcome.httpStatus !== undefined && outcome.httpStatus >= 200 && outcome.httpStatus < 300) {
+            return true;
+          }
+          outcome.status = 'invalid';
+          outcome.error = 'Unsuccessful HTTP response';
+          return false;
+        });
+      }
+      const structuralDecision = heightStrategy ? undefined : verifyQuorum(
         valid.map((outcome) => ({
           endpointId: outcome.endpoint.id,
           normalized: outcome.normalized,
@@ -170,41 +204,70 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         listener.quorum,
         endpoints.length,
       );
-      const selected = decision.original;
-      const agreeingIds =
-        decision.groups.find((group) => group.endpointIds.length >= listener.quorum)?.endpointIds ?? [];
-      const disagreed = decision.groups.flatMap((group) => group.endpointIds).filter((id) => !agreeingIds.includes(id));
-      const groups = decision.groups.map((group) => ({
+      const heightDecision = heightStrategy?.evaluate({
+        responses: valid.map((outcome) => ({
+          endpointId: outcome.endpoint.id, original: outcome.body, normalized: outcome.normalized,
+        })),
+        requiredQuorum: listener.quorum, totalEndpoints: endpoints.length, remainingEndpoints: 0, finished: true,
+      });
+      if (heightDecision?.state === 'pending') {throw new Error('Consensus remained pending after all providers completed');}
+      const invalidIds = heightDecision?.diagnostics?.['invalidEndpoints'];
+      if (Array.isArray(invalidIds)) {
+        for (const outcome of valid) {
+          if (invalidIds.includes(outcome.endpoint.id)) {
+            outcome.status = 'invalid';
+            outcome.error = 'Invalid or missing fullHeight';
+          }
+        }
+        valid = valid.filter((outcome) => outcome.status === 'valid');
+      }
+      let selected = structuralDecision?.original;
+      if (heightDecision) {
+        selected = heightDecision.state === 'accepted'
+          ? valid.find((outcome) => outcome.endpoint.id === heightDecision.endpointId)
+          : undefined;
+      }
+      const decisionGroups = heightDecision?.groups ?? structuralDecision?.groups ?? [];
+      const agreeingIds = heightDecision
+        ? heightDecision.supportingEndpoints
+        : decisionGroups.find((group) => group.endpointIds.length >= listener.quorum)?.endpointIds ?? [];
+      const disagreed = heightDecision ? [] : decisionGroups.flatMap((group) => group.endpointIds).filter((id) => !agreeingIds.includes(id));
+      const groups = decisionGroups.map((group) => ({
         endpointIds: group.endpointIds,
         count: group.endpointIds.length,
       }));
       const details = {
+        restRequest: metadata.request,
         groups,
         consensus: {
-          strategy: 'rest-structural-quorum',
-          agreement: 'exact' as const,
+          strategy: heightStrategy?.id ?? 'rest-structural-quorum',
+          agreement: heightStrategy?.agreement ?? ('exact' as const),
           requiredQuorum: listener.quorum,
           validResponses: valid.length,
           decision: selected ? ('accepted' as const) : ('rejected' as const),
           ...(selected ? { selectedEndpoint: selected.endpoint.id } : {}),
-          ...(!selected ? { rejectionReason: 'No matching provider quorum' } : {}),
+          ...(!selected ? { rejectionReason: heightDecision?.state === 'rejected' ? heightDecision.reason : 'No matching provider quorum' } : {}),
+          ...(heightDecision?.diagnostics ? { diagnostics: heightDecision.diagnostics } : {}),
         },
-        outcomes: outcomes.map((outcome) => ({
-          endpointId: outcome.endpoint.id,
-          endpointName: outcome.endpoint.name,
-          status:
-            outcome.status === 'valid'
-              ? agreeingIds.includes(outcome.endpoint.id)
-                ? ('matching' as const)
-                : ('disagreeing' as const)
-              : outcome.status === 'invalid'
-                ? ('invalid' as const)
-                : outcome.status,
-        })),
+        outcomes: outcomes.map((outcome) => {
+          let status: 'matching' | 'unresolved' | 'disagreeing' | Exclude<ProviderOutcome['status'], 'valid'> =
+            outcome.status === 'valid' ? 'unresolved' : outcome.status;
+          if (outcome.status === 'valid') {
+            if (agreeingIds.includes(outcome.endpoint.id)) {status = 'matching';}
+            else if (heightDecision) {status = 'unresolved';}
+            else {status = 'disagreeing';}
+          }
+          return {
+            endpointId: outcome.endpoint.id,
+            endpointName: outcome.endpoint.name,
+            status,
+            ...(upstreamUrls.has(outcome.endpoint.id) ? { upstreamUrls: upstreamUrls.get(outcome.endpoint.id) } : {}),
+          };
+        }),
       };
       let diagnostics;
       if (listener.diagnosticResponses !== false && !selected) {
-        diagnostics = createDiagnostics(outcomes, decision.groups, [], rawBody, undefined, details.consensus);
+        diagnostics = createDiagnostics(outcomes, decisionGroups, [], rawBody, undefined, details.consensus);
       }
       try {
         captureProductionTestAnalysis(request.headers[PRODUCTION_ANALYSIS_HEADER], listener.id, outcomes, details);
@@ -216,7 +279,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           listenerId: listener.id,
           blockchain: listener.blockchain,
           method: operation.operationId,
-          consensusStrategy: 'rest-structural-quorum',
+          consensusStrategy: heightStrategy?.id ?? 'rest-structural-quorum',
           executionMode: 'quorum-verified',
           quorum: listener.quorum,
           totalProviders: endpoints.length,
@@ -243,6 +306,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         });
       }
       reply.header('x-quorumgate-verification', 'accepted');
+      if (heightStrategy) {reply.header('x-quorumgate-verification-scope', 'fullHeight-selection');}
       reply.code(selected.httpStatus ?? 200);
       if (operation.responseContentType) {
         reply.type(operation.responseContentType);
@@ -448,12 +512,14 @@ async function forwardTransaction(
     monitoringStore: MonitoringStoreApi;
     logger: FastifyInstance['log'];
     allowPrivate: boolean;
+    metadata: ReturnType<typeof createRestRequestMetadata>;
   },
   reply: import('fastify').FastifyReply,
 ) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(new Error('Upstream request timed out')), args.timeoutMs);
   let outcome: ProviderOutcome;
+  const upstreamUrls: string[] = [];
   try {
     outcome = await args.semaphore.run(
       () =>
@@ -465,6 +531,9 @@ async function forwardTransaction(
             query: args.query,
             body: args.body,
             followRedirects: false,
+            onRequestUrl: (url, redirect) => {
+              upstreamUrls.push(args.metadata.upstreamUrl(url, args.provider, redirect));
+            },
           },
           args.timeoutMs,
           args.maxResponseBytes,
@@ -494,6 +563,16 @@ async function forwardTransaction(
       errorCode: success ? null : (outcome.httpStatus ?? 502),
       durationMs: performance.now() - args.started,
       providers: [outcome],
+      details: {
+        restRequest: args.metadata.request,
+        groups: [],
+        outcomes: [{
+          endpointId: args.provider.id,
+          endpointName: args.provider.name,
+          status: outcome.status === 'valid' ? 'response' : outcome.status,
+          ...(upstreamUrls.length ? { upstreamUrls } : {}),
+        }],
+      },
       diagnosticsEnabled: args.listener.diagnosticResponses !== false,
     });
   } catch (error) {

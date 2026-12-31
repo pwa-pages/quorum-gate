@@ -792,6 +792,41 @@ describe('routed dashboard', () => {
     harness.fixture.destroy();
   }));
 
+  it('displays redacted REST request metadata even when response diagnostics are disabled', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    api.listeners.mockReturnValue(of([listener('one')]));
+    api.monitoring.mockReturnValue(of({
+      history: [{
+        id: 8, listenerId: 'one', timestamp: '2026-01-01T00:00:00Z',
+        success: false, outcome: 'failed', method: 'getHeaderIds', agreeingProviders: 0, totalProviders: 1,
+        durationMs: 10, timedOutProviders: 0, disagreements: 0,
+        details: {
+          restRequest: {
+            method: 'GET', incomingPath: '/rest/[redacted]/blocks?offset=2&limit=1',
+          },
+          consensus: {
+            strategy: 'rest-structural-quorum', agreement: 'exact',
+            requiredQuorum: 1, validResponses: 0, decision: 'rejected',
+          },
+          groups: [], outcomes: [{
+            endpointId: 'node', status: 'invalid',
+            upstreamUrls: ['https://[redacted]/[redacted]/blocks?limit=1&offset=2'],
+          }],
+        },
+      }],
+      statistics: null,
+    }));
+    api.diagnostics.mockReturnValue(of({ diagnostics: null, status: 'disabled' }));
+    const element = start('/listeners/one/history');
+    click(element, 'View details');
+    expect(element.textContent).toContain('HTTP method: GET');
+    expect(element.textContent).toContain('Incoming path (before normalization): /rest/[redacted]/blocks?offset=2&limit=1');
+    expect(element.textContent).toContain('Resolved operation: getHeaderIds');
+    expect(element.textContent).toContain('Execution strategy: rest-structural-quorum');
+    expect(element.textContent).toContain('Upstream URL: https://[redacted]/[redacted]/blocks?limit=1&offset=2');
+    harness.fixture.destroy();
+  }));
+
   it('distinguishes height support from identical response groups', fakeAsync(() => {
     sessionStorage.setItem('quorumgate-api-token', 'test-token');
     api.listeners.mockReturnValue(of([listener('one')]));

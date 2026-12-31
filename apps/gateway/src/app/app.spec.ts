@@ -1,4 +1,4 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,7 +100,7 @@ describe('QuorumGate gateway', () => {
         testCases: [{
           id: 'info',
           request: {
-            restOperationId: 'getNodeInfo',
+            restOperationId: 'getChainSlice',
             pathParameters: {},
             queryParameters: {},
           },
@@ -163,6 +163,313 @@ describe('QuorumGate gateway', () => {
     expect(none.consensusEvaluations.decisions[0]).toMatchObject({
       state: 'rejected', validResponses: 0,
     });
+  });
+
+  it('uses the same quorum-relative selection in production and Playground and waits for every provider', async () => {
+    await app.close();
+    const monitoringStore = new InMemoryMonitoringStore();
+    app = createApp({
+      repository,
+      monitoringStore,
+      config: {
+        logLevel: 'silent', developerMode: true,
+        managementApi: { bearerToken: 'test-secret-token-12345678901234567890', allowPrivateUpstreams: true },
+      },
+    });
+    const bodies = [
+      '{"fullHeight":50,"node":"outlier","difficulty":9223372036854775807}',
+      '{ "fullHeight":100, "node":"selected", "difficulty":9223372036854775807 }',
+      '{"fullHeight":101,"node":"last"}',
+    ];
+    const calls = [0, 0, 0];
+    let release!: () => void;
+    let arrived!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { arrived = resolve; });
+    let block = true;
+    const urls = await Promise.all(bodies.map(async (_, index) => {
+      if (index !== 2) {
+        return startUpstream(() => {
+          calls[index]++;
+          return { body: bodies[index] };
+        });
+      }
+      const server = createServer(async (_request, response) => {
+        calls[index]++;
+        if (block) {arrived(); await blocked;}
+        response.setHeader('content-type', 'application/json');
+        response.end(bodies[index]);
+      });
+      upstreams.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') {throw new Error('Expected TCP address');}
+      return `http://127.0.0.1:${address.port}`;
+    }));
+    await saveListener({
+      ...activeListener('ergo-height', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', quorum: 2,
+    } as RpcListener);
+    let settled = false;
+    const pending = app.inject({ url: '/rest/ergo-height/info' }).then((response) => {
+      settled = true;
+      return response;
+    });
+    await reached;
+    expect(settled).toBe(false);
+    block = false;
+    release();
+    const production = await pending;
+    expect(production.statusCode).toBe(200);
+    expect(production.headers['x-quorumgate-verification-scope']).toBe('fullHeight-selection');
+    expect(production.body).toBe(bodies[1]);
+    expect(monitoringStore.history('ergo-height')[0].details).toMatchObject({
+      restRequest: { method: 'GET', incomingPath: '/rest/[redacted]/info' },
+      consensus: { strategy: 'ergo-quorum-relative-minimum' },
+      outcomes: [
+        { endpointId: '0', upstreamUrls: [expect.stringMatching(/^http:\/\/\[redacted\]:\d+\/\[redacted\]\/info$/)] },
+        { endpointId: '1', upstreamUrls: [expect.stringMatching(/^http:\/\/\[redacted\]:\d+\/\[redacted\]\/info$/)] },
+        { endpointId: '2', upstreamUrls: [expect.stringMatching(/^http:\/\/\[redacted\]:\d+\/info$/)] },
+      ],
+    });
+    const playground = await app.inject({
+      method: 'POST', url: '/api/developer/playground/execute', headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-height', providerIds: ['0', '1', '2'],
+        testCases: [{ id: 'info', request: { method: 'REST', restOperationId: 'getNodeInfo', pathParameters: {}, queryParameters: {} } }],
+      },
+    });
+    expect(playground.json().results[0].consensusEvaluations).toMatchObject({
+      strategy: 'ergo-quorum-relative-minimum',
+      decisions: [
+        { quorum: 2, state: 'accepted', endpointId: '1', supportingEndpoints: ['1', '2'],
+          diagnostics: { referenceHeight: '100', minimumAcceptableHeight: '98', heightTolerance: '2', selectedHeight: '100', excludedEndpoints: ['0'] } },
+        { quorum: 3, state: 'accepted', endpointId: '0' },
+      ],
+    });
+    const productionTest = await app.inject({
+      method: 'POST', url: '/api/developer/playground/test-production', headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-height',
+        testCases: [{ id: 'info', request: { method: 'REST', restOperationId: 'getNodeInfo', pathParameters: {}, queryParameters: {} } }],
+      },
+    });
+    expect(productionTest.json().results[0]).toMatchObject({
+      status: 'accepted', rawResponse: bodies[1],
+      analysis: {
+        groups: [{ endpointIds: ['1', '2'], count: 2 }],
+        consensus: {
+          strategy: 'ergo-quorum-relative-minimum', selectedEndpoint: '1',
+          diagnostics: { reportedHeights: { '0': '50', '1': '100', '2': '101' },
+            referenceHeight: '100', heightTolerance: '2', minimumAcceptableHeight: '98',
+            heightDeficits: { '0': '50', '1': '0', '2': '-1' },
+            includedEndpoints: ['1', '2'], excludedEndpoints: ['0'], selectedHeight: '100' },
+        },
+      },
+    });
+    expect(monitoringStore.providerHealth('ergo-height')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ endpointId: '0', status: 'valid', lastError: null }),
+    ]));
+    const callsBeforeBlockRead = [...calls];
+    await app.inject({ url: '/rest/ergo-height/blocks/chainSlice' });
+    expect(calls).toEqual(callsBeforeBlockRead.map((count) => count + 1));
+    const callsBefore = [...calls];
+    bodies[0] = '{ "fullHeight":100, "difficulty":9223372036854775807 }';
+    bodies[1] = '{"fullHeight":102,"node":"one"}';
+    bodies[2] = '{"fullHeight":102,"node":"two"}';
+    const boundary = await app.inject({ url: '/rest/ergo-height/info' });
+    expect(boundary.body).toBe(bodies[0]);
+    expect(calls).toEqual(callsBefore.map((count) => count + 1));
+    const boundaryPlayground = await app.inject({
+      method: 'POST', url: '/api/developer/playground/execute', headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-height', providerIds: ['0', '1', '2'],
+        testCases: [{ id: 'info', request: { method: 'REST', restOperationId: 'getNodeInfo', pathParameters: {}, queryParameters: {} } }],
+      },
+    });
+    expect(boundaryPlayground.json().results[0].consensusEvaluations.decisions[0]).toMatchObject({
+      state: 'accepted', endpointId: '0', supportingEndpoints: ['0', '1', '2'],
+      diagnostics: { referenceHeight: '102', minimumAcceptableHeight: '100', selectedHeight: '100' },
+    });
+  });
+
+  it('excludes invalid, unsuccessful and timed-out info responses without reducing quorum', async () => {
+    let second = '{"fullHeight":101}';
+    let secondStatus = 200;
+    const urls = await Promise.all([
+      startUpstream(() => ({ body: '{"fullHeight":100,"difficulty":9223372036854775807}' })),
+      startUpstream(() => ({ status: secondStatus, body: second })),
+      startUpstream(() => ({ status: 404, body: '{"fullHeight":102}' }), 250),
+    ]);
+    await saveListener({
+      ...activeListener('ergo-timeout', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', quorum: 2, timeoutMs: 100,
+    } as RpcListener);
+    const accepted = await app.inject({ url: '/rest/ergo-timeout/info' });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.body).toBe('{"fullHeight":100,"difficulty":9223372036854775807}');
+    second = '{"fullHeight":-1}';
+    const rejected = await app.inject({ url: '/rest/ergo-timeout/info' });
+    expect(rejected.statusCode).toBe(502);
+    expect(rejected.json()).toMatchObject({ required: 2, agreeing: 0 });
+    second = '{"fullHeight":101}';
+    secondStatus = 404;
+    expect((await app.inject({ url: '/rest/ergo-timeout/info' })).statusCode).toBe(502);
+  });
+
+  it('cancels the upstream info request when the client disconnects', async () => {
+    let started!: () => void;
+    let closed!: () => void;
+    const upstreamStarted = new Promise<void>((resolve) => { started = resolve; });
+    const upstreamClosed = new Promise<void>((resolve) => { closed = resolve; });
+    const server = createServer((_request, response) => {
+      response.once('close', closed);
+      started();
+    });
+    upstreams.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {throw new Error('Expected TCP address');}
+    await saveListener({
+      ...activeListener('ergo-cancel', [{
+        ...endpoint('node', `http://127.0.0.1:${address.port}`), transactionSubmissionEnabled: true,
+      } as UpstreamEndpoint]),
+      blockchain: 'ergo', quorum: 1,
+    } as RpcListener);
+    const gatewayUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+    const request = httpRequest(`${gatewayUrl}/rest/ergo-cancel/info`);
+    request.on('error', () => undefined);
+    request.end();
+    await upstreamStarted;
+    request.destroy();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        upstreamClosed,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Upstream was not cancelled')), 1000);
+        }),
+      ]);
+    } finally {
+      if (timeout) {clearTimeout(timeout);}
+    }
+  });
+
+  it('records redacted REST URLs for successful, failed and forwarded requests with diagnostics disabled', async () => {
+    await app.close();
+    const monitoringStore = new InMemoryMonitoringStore();
+    app = createApp({
+      repository, monitoringStore,
+      config: {
+        logLevel: 'silent',
+        managementApi: { bearerToken: 'test-secret-token-12345678901234567890', allowPrivateUpstreams: true },
+      },
+    });
+    let status = 200;
+    const calls: string[] = [];
+    const server = createServer((request, response) => {
+      calls.push(request.url ?? '');
+      response.statusCode = status;
+      response.end('{"ok":true}');
+    });
+    upstreams.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {throw new Error('Expected TCP address');}
+    await saveListener({
+      ...activeListener('ergo-urls', [{
+        ...endpoint('a', `http://127.0.0.1:${address.port}/private-api-token?api_key=query-secret`),
+        authentication: { type: 'bearer', token: 'bearer-secret' },
+        transactionSubmissionEnabled: true,
+      } as UpstreamEndpoint]),
+      blockchain: 'ergo', quorum: 1, diagnosticResponses: false,
+    } as RpcListener);
+    const incoming = '/rest/ergo-urls/%62locks/chainSlice?toHeight=%31%30%32&fromHeight=100';
+    expect((await app.inject({ url: incoming })).statusCode).toBe(200);
+    status = 500;
+    expect((await app.inject({ url: incoming })).statusCode).toBe(502);
+    status = 200;
+    expect((await app.inject({
+      method: 'POST', url: '/rest/ergo-urls/transactions',
+      headers: { 'content-type': 'application/json' }, payload: '{"id":"signed"}',
+    })).statusCode).toBe(200);
+    status = 500;
+    expect((await app.inject({
+      method: 'POST', url: '/rest/ergo-urls/transactions',
+      headers: { 'content-type': 'application/json' }, payload: '{"id":"signed"}',
+    })).statusCode).toBe(500);
+    expect(calls).toEqual([
+      '/private-api-token/blocks/chainSlice?api_key=query-secret&fromHeight=100&toHeight=102',
+      '/private-api-token/blocks/chainSlice?api_key=query-secret&fromHeight=100&toHeight=102',
+      '/private-api-token/transactions?api_key=query-secret',
+      '/private-api-token/transactions?api_key=query-secret',
+    ]);
+    const history = monitoringStore.history('ergo-urls');
+    for (const record of history.slice(0, 2)) {
+      expect(record.details).toMatchObject({
+        restRequest: { method: 'POST', incomingPath: '/rest/[redacted]/transactions' },
+        outcomes: [{ upstreamUrls: [`http://[redacted]:${address.port}/[redacted]/transactions?[redacted]`] }],
+      });
+    }
+    for (const record of history.slice(2)) {
+      expect(record.details).toMatchObject({
+        restRequest: { method: 'GET', incomingPath: '/rest/[redacted]/%62locks/chainSlice?toHeight=%31%30%32&fromHeight=100' },
+        consensus: { strategy: 'rest-structural-quorum' },
+        outcomes: [{ upstreamUrls: [`http://[redacted]:${address.port}/[redacted]/blocks/chainSlice?[redacted]&fromHeight=100&toHeight=102`] }],
+      });
+    }
+    expect(history.map((record) => record.outcome)).toEqual(['failed', 'success', 'failed', 'success']);
+    expect(JSON.stringify(history)).not.toMatch(/private-api-token|query-secret|bearer-secret|127\.0\.0\.1/);
+    expect(monitoringStore.diagnostics('ergo-urls', history[2].id).status).toBe('disabled');
+    const historyApi = await app.inject({
+      url: '/api/listeners/ergo-urls/history', headers: managementHeaders,
+    });
+    expect(historyApi.statusCode).toBe(200);
+    expect(historyApi.json().records[2].details).toEqual(history[2].details);
+  });
+
+  it('records each redacted URL actually attempted when a provider redirects', async () => {
+    await app.close();
+    const monitoringStore = new InMemoryMonitoringStore();
+    app = createApp({
+      repository, monitoringStore,
+      config: {
+        logLevel: 'silent',
+        managementApi: { bearerToken: 'test-secret-token-12345678901234567890', allowPrivateUpstreams: true },
+      },
+    });
+    const calls: string[] = [];
+    const server = createServer((request, response) => {
+      calls.push(request.url ?? '');
+      if (request.url === '/info') {
+        response.writeHead(302, { location: '/private-redirect?key=redirect-secret' });
+        response.end();
+      } else {
+        response.end('{"fullHeight":100}');
+      }
+    });
+    upstreams.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {throw new Error('Expected TCP address');}
+    await saveListener({
+      ...activeListener('ergo-redirect', [{
+        ...endpoint('a', `http://127.0.0.1:${address.port}`), transactionSubmissionEnabled: true,
+      } as UpstreamEndpoint]),
+      blockchain: 'ergo', quorum: 1,
+    } as RpcListener);
+    expect((await app.inject({ url: '/rest/ergo-redirect/info' })).statusCode).toBe(200);
+    expect(calls).toEqual(['/info', '/private-redirect?key=redirect-secret']);
+    const record = monitoringStore.history('ergo-redirect')[0];
+    expect(record.details?.outcomes[0].upstreamUrls).toEqual([
+      `http://[redacted]:${address.port}/info`,
+      `http://[redacted]:${address.port}/[redacted]?[redacted]`,
+    ]);
+    expect(JSON.stringify(record)).not.toMatch(/redirect-secret|private-redirect/);
   });
 
   it('sends proof requests to the full proof path in production and Playground', async () => {
@@ -244,7 +551,7 @@ describe('QuorumGate gateway', () => {
       quorum: 2,
     } as RpcListener);
 
-    const accepted = await app.inject({ url: '/rest/ergo-rest/info' });
+    const accepted = await app.inject({ url: '/rest/ergo-rest/blocks/chainSlice' });
     expect(accepted.statusCode).toBe(200);
     expect(accepted.body).toBe(largeNumberBody);
 
@@ -256,7 +563,7 @@ describe('QuorumGate gateway', () => {
       blockchain: 'ergo',
       quorum: 2,
     } as RpcListener);
-    const rejected = await app.inject({ url: '/rest/ergo-rest/info' });
+    const rejected = await app.inject({ url: '/rest/ergo-rest/blocks/chainSlice' });
     expect(rejected.statusCode).toBe(502);
     expect(rejected.json()).toMatchObject({
       error: 'Quorum verification failed',
@@ -1232,7 +1539,7 @@ describe('QuorumGate gateway', () => {
           { id: 'not-found', request: makeRequest('getBoxById', { pathParameters: { boxId: '0'.repeat(64) } }) },
           { id: 'head', request: makeRequest('checkUnconfirmedTransaction', { pathParameters: { txId: 'tx' } }) },
           { id: 'post', request: makeRequest('hashBlake2b', { body: '"hello"' }) },
-          { id: 'disagreement', request: makeRequest('getNodeInfo') },
+          { id: 'disagreement', request: makeRequest('getHeaderIds') },
           { id: 'forward', request: makeRequest('sendTransaction', { body: '{}' }) },
           { id: 'invalid', request: makeRequest('getBoxById', { pathParameters: { boxId: 'x/y' } }) },
         ],

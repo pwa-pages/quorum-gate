@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { isValidQuorum, StrictEqualityConsensusStrategy } from '@quorum-gate/core';
+import { isValidQuorum } from '@quorum-gate/core';
 import {
   BSC_PLAYGROUND_METHOD_ALLOWLIST,
   bscPlaygroundTestCases,
   discoverRecentBscLogs,
 } from '@quorum-gate/blockchain-bsc';
-import { ERGO_API_OPERATIONS } from '@quorum-gate/blockchain-ergo';
+import { ERGO_API_OPERATIONS, ergoConsensusStrategy } from '@quorum-gate/blockchain-ergo';
 import {
   JsonRpcError,
   type JsonRpcRequest,
@@ -1111,6 +1111,35 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                 }
               }),
             );
+            const strategy = ergoConsensusStrategy(operation);
+            if (operation.consensusStrategy) {
+              const candidates = providerOutcomes.filter((outcome) => outcome.status === 'valid');
+              for (const outcome of candidates) {
+                if (outcome.httpStatus === undefined || outcome.httpStatus < 200 || outcome.httpStatus >= 300) {
+                  outcome.status = 'invalid';
+                  outcome.error = 'Unsuccessful HTTP response';
+                }
+              }
+              const responseCandidates = candidates.filter(
+                (outcome): outcome is ProviderOutcome & { body: string; normalized: string } =>
+                  outcome.status === 'valid' && outcome.body !== undefined && outcome.normalized !== undefined,
+              );
+              const validation = strategy.evaluate({
+                responses: responseCandidates.map((outcome) => ({
+                  endpointId: outcome.endpoint.id, original: outcome.body, normalized: outcome.normalized,
+                })),
+                requiredQuorum: providers.length, totalEndpoints: providers.length, remainingEndpoints: 0, finished: true,
+              });
+              const invalidIds = validation.diagnostics?.['invalidEndpoints'];
+              if (Array.isArray(invalidIds)) {
+                for (const outcome of responseCandidates) {
+                  if (invalidIds.includes(outcome.endpoint.id)) {
+                    outcome.status = 'invalid';
+                    outcome.error = 'Invalid or missing fullHeight';
+                  }
+                }
+              }
+            }
             const valid = providerOutcomes.filter(
               (outcome) =>
                 outcome.status === 'valid' &&
@@ -1150,7 +1179,6 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               differences: [...rawDifferences.differences],
               truncated: rawDifferences.truncated,
             };
-            const strategy = new StrictEqualityConsensusStrategy();
             const responses = valid.map((outcome) => ({
               endpointId: outcome.endpoint.id,
               original: outcome.body!,
@@ -1171,7 +1199,17 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               if (decision.state === 'pending') {
                 throw new Error('Consensus remained pending after all providers completed');
               }
-              decisions.push({ quorum, ...decision });
+              decisions.push({
+                quorum,
+                ...decision,
+                ...(operation.consensusStrategy ? {
+                  diagnostics: {
+                    ...decision.diagnostics,
+                    invalidEndpoints: providerOutcomes.filter((outcome) => outcome.status === 'invalid')
+                      .map((outcome) => outcome.endpoint.id).sort(),
+                  },
+                } : {}),
+              });
             }
             results.push({
               executionId,
@@ -1196,35 +1234,35 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               failedProviderCount: providerOutcomes.length - valid.length,
               comparedResponseCount: valid.length,
               durationMs: performance.now() - started,
-              providerOutcomes: providerOutcomes.map((outcome) => ({
-                providerId: outcome.endpoint.id,
-                providerName: outcome.endpoint.name,
-                status:
-                  outcome.status === 'valid'
-                    ? 'success'
-                    : outcome.status === 'timed-out'
-                      ? 'timeout'
-                      : outcome.status === 'cancelled'
-                        ? 'cancelled'
-                        : outcome.status === 'invalid'
-                          ? 'http-error'
-                          : 'transport-error',
-                contacted: outcome.contacted ?? false,
-                httpStatus: outcome.httpStatus,
-                durationMs: outcome.latencyMs,
-                responseSize: Buffer.byteLength(outcome.body ?? outcome.rawBody ?? ''),
-                rawResponse: outcome.body ?? outcome.rawBody ?? '',
-                normalizedResponse: outcome.normalized,
-                transportError: outcome.error,
-                incomplete: false,
-              })),
+              providerOutcomes: providerOutcomes.map((outcome) => {
+                let status = 'transport-error';
+                if (outcome.status === 'valid') {status = 'success';}
+                else if (outcome.status === 'timed-out') {status = 'timeout';}
+                else if (outcome.status === 'cancelled') {status = 'cancelled';}
+                else if (outcome.status === 'invalid') {
+                  status = outcome.error === 'Invalid or missing fullHeight' ? 'invalid-response' : 'http-error';
+                }
+                return {
+                  providerId: outcome.endpoint.id,
+                  providerName: outcome.endpoint.name,
+                  status,
+                  contacted: outcome.contacted ?? false,
+                  httpStatus: outcome.httpStatus,
+                  durationMs: outcome.latencyMs,
+                  responseSize: Buffer.byteLength(outcome.body ?? outcome.rawBody ?? ''),
+                  rawResponse: outcome.body ?? outcome.rawBody ?? '',
+                  normalizedResponse: outcome.normalized,
+                  transportError: outcome.error,
+                  incomplete: false,
+                };
+              }),
               normalizationRules: [],
               rawDifferences,
               normalizedDifferences,
               resolvedDifferences: [],
               consensusEvaluations: {
                 status: 'evaluated',
-                strategy: 'rest-structural-quorum',
+                strategy: operation.consensusStrategy ? strategy.id : 'rest-structural-quorum',
                 agreement: strategy.agreement,
                 decisions,
               },
