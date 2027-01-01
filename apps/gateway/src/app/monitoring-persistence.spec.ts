@@ -21,6 +21,7 @@ import {
   type MonitoringEvent,
 } from './monitoring-store';
 import { GatewayRepository } from './repository';
+import { createDiagnostics, type ProviderOutcome } from './diagnostics';
 
 const logger = { error: jest.fn(), warn: jest.fn() };
 
@@ -150,6 +151,71 @@ describe('periodic monitoring persistence', () => {
       const row = db.prepare('SELECT diagnostics_json AS json FROM monitoring_failure_diagnostics').get() as { json: string };
       expect(Buffer.byteLength(row.json)).toBeLessThanOrEqual(256);
       expect(JSON.parse(row.json)).toMatchObject({ format: 'quorumgate-compact-v1', payloadsOmitted: true });
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
+  it('persists and restores a precomputed difference after large payloads are omitted', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, DEFAULT_CONFIG, logger);
+    try {
+      const providers: ProviderOutcome[] = ['9223372036854775807', '9223372036854775808'].map((value, index) => {
+        const body = `{"padding":"${'x'.repeat(150000)}","value":${value}}`;
+        return {
+          endpoint: { id: String(index), name: String(index), url: `https://${index}.example`, enabled: true },
+          body, normalized: body, status: 'valid', contacted: true,
+        };
+      });
+      const diagnostics = createDiagnostics(providers, [{ endpointIds: ['0'] }, { endpointIds: ['1'] }],
+        [], '{"padding":"' + 'q'.repeat(20000) + '"}', undefined, undefined, true);
+      store.record(event({ outcome: 'rejected', providers, diagnostics, diagnosticsEnabled: true }));
+      expect(persistence.flush()).toBe(true);
+      const row = db.prepare('SELECT diagnostics_json AS json FROM monitoring_failure_diagnostics').get() as { json: string };
+      expect(Buffer.byteLength(row.json)).toBeLessThanOrEqual(DEFAULT_CONFIG.diagnosticMaxBytes);
+      expect(row.json).not.toContain('x'.repeat(1000));
+      expect(JSON.parse(row.json)).toMatchObject({
+        format: 'quorumgate-compact-v1', baselineGroup: 1,
+        differences: [{ group: 2, path: '$["value"]', baseline: '9223372036854775807', value: '9223372036854775808' }],
+      });
+      persistence.close();
+      const restored = new InMemoryMonitoringStore();
+      const next = new MonitoringPersistence(db, restored, DEFAULT_CONFIG, logger);
+      try {
+        expect(restored.diagnostics('listener', 1).diagnostics).toMatchObject({
+          differences: [{ group: 2, path: '$["value"]', baseline: '9223372036854775807', value: '9223372036854775808' }],
+        });
+      } finally {
+        next.close();
+      }
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
+  it('persists fair group summaries within the complete diagnostic byte budget', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, { ...DEFAULT_CONFIG, diagnosticMaxBytes: 3000 }, logger);
+    try {
+      const providers: ProviderOutcome[] = ['a', 'b', 'c', 'd'].map((id, index) => {
+        const body = JSON.stringify({ id, height: index, values: Array.from({ length: 60 }, () => id) });
+        return { endpoint: { id, name: id, url: `https://${id}.example`, enabled: true },
+          body, normalized: body, status: 'valid', contacted: true };
+      });
+      const diagnostics = createDiagnostics(providers, providers.map(({ endpoint }) => ({ endpointIds: [endpoint.id] })),
+        [], undefined, undefined, undefined, true, { maxBytes: 3000 });
+      store.record(event({ outcome: 'rejected', providers, diagnostics, diagnosticsEnabled: true }));
+      expect(persistence.flush()).toBe(true);
+      const row = db.prepare('SELECT diagnostics_json AS json FROM monitoring_failure_diagnostics').get() as { json: string };
+      expect(Buffer.byteLength(row.json)).toBeLessThanOrEqual(3000);
+      const saved = JSON.parse(row.json);
+      expect(new Set(saved.structuralDifferences.differences.map((item: { group: number }) => item.group)))
+        .toEqual(new Set([2, 3, 4]));
+      expect(saved.structuralDifferences.groupTruncation).toMatchObject({ '2': true, '3': true, '4': true });
     } finally {
       persistence.close();
       db.close();

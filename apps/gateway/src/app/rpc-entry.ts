@@ -37,6 +37,7 @@ export class RpcEntryProcessor {
     private readonly logger: FastifyBaseLogger,
     private readonly verifier: RpcRequestVerifier,
     private readonly monitoringStore: MonitoringStoreApi,
+    private readonly diagnosticMaxBytes: number,
   ) {}
 
   async process({
@@ -99,6 +100,8 @@ export class RpcEntryProcessor {
           body,
           notification ? undefined : gatewayResponse,
           verification.details?.consensus,
+          verification.outcome === 'rejected' && verification.consensusStrategy === 'strict-equality',
+          { maxBytes: this.diagnosticMaxBytes },
         );
       } catch (error) {
         this.logger.warn({ err: error }, 'Request diagnostics could not be recorded');

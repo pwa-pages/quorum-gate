@@ -183,7 +183,7 @@ describe('QuorumGate gateway', () => {
       ...activeListener('ergo-count', urls.map((url, index) => ({
         ...endpoint(String(index), url), transactionSubmissionEnabled: true,
       }))),
-      blockchain: 'ergo', quorum: 2,
+      blockchain: 'ergo', quorum: 2, diagnosticResponses: true,
     } as RpcListener);
     const execute = async (limit?: string) => {
       const suffix = limit === undefined ? '' : `?limit=${limit}`;
@@ -248,11 +248,46 @@ describe('QuorumGate gateway', () => {
     const missingDifferent = await execute();
     expect(missingDifferent.production.statusCode).toBe(502);
     expect(missingDifferent.result.consensusEvaluations.decisions[0].state).toBe('rejected');
+    const failureRecord = monitoringStore.history('ergo-count')[0];
+    const failureDiagnostics = monitoringStore.diagnostics('ergo-count', failureRecord.id).diagnostics;
+    expect(failureDiagnostics?.structuralDifferences?.differences).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: '$["items"][0]["value"]' }),
+      expect.objectContaining({ path: '$["items"][0]["nested"]["total"]' }),
+    ]));
+    expect(failureDiagnostics?.structuralDifferences?.differences).not.toContainEqual(
+      expect.objectContaining({ path: '$["total"]' }),
+    );
     bodies[1] = bodies[0].replace('"total":1', '"total":2');
     statuses[1] = 404;
     const statusMismatch = await execute('100');
     expect(statusMismatch.production.statusCode).toBe(502);
     expect(statusMismatch.result.consensusEvaluations.decisions[0].state).toBe('rejected');
+  });
+
+  it('summarizes mismatched Ergo transaction ids in production history', async () => {
+    const bodies = [
+      '{"items":[{"id":"aaa","inputs":[{"value":1}],"outputs":[{"value":2}]}],"total":1}',
+      '{"items":[{"id":"bbb","inputs":[{"value":3}],"outputs":[{"value":4}]}],"total":2}',
+    ];
+    const urls = await Promise.all(bodies.map((body) => startUpstream(() => ({ body }))));
+    await saveListener({
+      ...activeListener('ergo-ids', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', diagnosticResponses: true,
+    } as RpcListener);
+    const response = await app.inject({
+      method: 'POST', url: '/rest/ergo-ids/blockchain/transaction/byAddress',
+      headers: { 'content-type': 'application/json' }, payload: '"address"',
+    });
+    expect(response.statusCode).toBe(502);
+    const history = await app.inject({ url: '/api/listeners/ergo-ids/history', headers: managementHeaders });
+    const diagnostic = await app.inject({
+      url: `/api/listeners/ergo-ids/history/${history.json().records[0].id}/diagnostics`, headers: managementHeaders,
+    });
+    expect(diagnostic.json().diagnostics.structuralDifferences.differences).toEqual([
+      { group: 2, path: '$["items"][0]["id"]', baseline: '"aaa"', value: '"bbb"' },
+    ]);
   });
 
   it('uses only responses collected before the timeout for transaction counts in both paths', async () => {
@@ -2539,6 +2574,78 @@ describe('QuorumGate gateway', () => {
     });
     expect(failedDiagnostic.json().diagnostics.outgoingResponse).toBe(rejected.body);
     expect(failedDiagnostic.json().diagnostics.endpoints[0].original).toBe('{"result":"ok"}');
+  });
+
+  it('records bounded normalized differences for rejected RPC and REST requests only when enabled', async () => {
+    const padding = 'x'.repeat(150000);
+    let rpcDisagree = true;
+    const rpcUrls = await Promise.all(['0xaaa', '0xbbb'].map((hash, index) =>
+      startUpstream(() => ({ body: JSON.stringify({
+        jsonrpc: '2.0', id: 11,
+        result: { hash: rpcDisagree ? hash : '0xaaa', size: String(index), padding },
+      }) })),
+    ));
+    await saveListener({
+      ...activeListener('large-rpc', rpcUrls.map((url, i) => endpoint(String(i), url))), diagnosticResponses: true,
+    });
+    const request = () => app.inject({
+      method: 'POST', url: '/rpc/large-rpc',
+      headers: { 'content-type': 'application/json' },
+      payload: '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["0x1",true],"id":11}',
+    });
+    expect((await request()).json().error.code).toBe(-32001);
+    const history = await app.inject({ url: '/api/listeners/large-rpc/history', headers: managementHeaders });
+    const diagnostic = await app.inject({
+      url: `/api/listeners/large-rpc/history/${history.json().records[0].id}/diagnostics`, headers: managementHeaders,
+    });
+    expect(diagnostic.json().diagnostics.structuralDifferences).toEqual({
+      baselineGroup: 1, truncated: false,
+      differences: [{ group: 2, path: '$["result"]["hash"]', baseline: '"0xaaa"', value: '"0xbbb"' }],
+    });
+    expect(diagnostic.body).not.toContain(padding);
+
+    rpcDisagree = false;
+    expect((await request()).json().result.hash).toBe('0xaaa');
+    const successHistory = await app.inject({ url: '/api/listeners/large-rpc/history', headers: managementHeaders });
+    const successDiagnostic = await app.inject({
+      url: `/api/listeners/large-rpc/history/${successHistory.json().records[0].id}/diagnostics`, headers: managementHeaders,
+    });
+    expect(successDiagnostic.json().diagnostics.structuralDifferences).toBeUndefined();
+    rpcDisagree = true;
+
+    const updated = await app.inject({
+      method: 'PUT', url: '/api/listeners/large-rpc', headers: managementHeaders,
+      payload: { ...activeListener('large-rpc', rpcUrls.map((url, i) => endpoint(String(i), url))),
+        diagnosticResponses: false },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect((await request()).json().error.code).toBe(-32001);
+    const disabledHistory = await app.inject({ url: '/api/listeners/large-rpc/history', headers: managementHeaders });
+    const disabled = await app.inject({
+      url: `/api/listeners/large-rpc/history/${disabledHistory.json().records[0].id}/diagnostics`, headers: managementHeaders,
+    });
+    expect(disabled.json().status).toBe('disabled');
+
+    const restUrls = await Promise.all(['9223372036854775807', '9223372036854775808'].map((value) =>
+      startUpstream(() => ({ body: `{"padding":"${padding}","value":${value}}` })),
+    ));
+    await saveListener({
+      ...activeListener('large-rest', restUrls.map((url, i) => ({
+        ...endpoint(String(i), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', diagnosticResponses: true,
+    } as RpcListener);
+    expect((await app.inject({ url: '/rest/large-rest/blocks/chainSlice' })).statusCode).toBe(502);
+    const restHistory = await app.inject({ url: '/api/listeners/large-rest/history', headers: managementHeaders });
+    const restDiagnostic = await app.inject({
+      url: `/api/listeners/large-rest/history/${restHistory.json().records[0].id}/diagnostics`, headers: managementHeaders,
+    });
+    expect(restDiagnostic.json().diagnostics.structuralDifferences).toMatchObject({
+      baselineGroup: 1, differences: [
+        { group: 2, path: '$["value"]', baseline: '9223372036854775807', value: '9223372036854775808' },
+      ],
+    });
+    expect(restDiagnostic.body).not.toContain(padding);
   });
 
   it('handles individual and mixed batch requests over HTTP', async () => {

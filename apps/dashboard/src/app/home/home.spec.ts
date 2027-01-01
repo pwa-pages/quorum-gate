@@ -1069,7 +1069,7 @@ describe('routed dashboard', () => {
     expect(api.diagnostics).toHaveBeenCalledWith('one', 8);
     const differences = element.querySelector('.difference-table');
     expect(differences?.textContent).toContain('$["result"]');
-    expect(differences?.textContent).toContain('Group 2');
+    expect(element.querySelector('[aria-label="Response differences"]')?.textContent).toContain('Compared provider: Second node');
     expect(differences?.textContent).toContain('1');
     expect(differences?.textContent).toContain('2');
     const providers = element.querySelectorAll('.provider-table tbody tr');
@@ -1164,7 +1164,7 @@ describe('routed dashboard', () => {
     click(element, 'View details');
     expect(element.querySelector('.failure-summary')?.textContent).toContain('Insufficient valid responses');
     expect(element.querySelector('.failure-summary')?.textContent).toContain('timeouts');
-    expect(element.querySelector('.difference-table')?.textContent).toContain('Baseline response');
+    expect(element.querySelector('.difference-table')?.textContent).toContain('Baseline value');
     expect(element.querySelector('.difference-table')?.textContent).toContain('"0x2"');
     expect(element.querySelector('[aria-label="Response differences"]')?.textContent).toContain('truncated');
     const rows = element.querySelectorAll('.provider-table tbody tr');
@@ -1173,6 +1173,62 @@ describe('routed dashboard', () => {
     expect(rows[2].textContent).toContain('Timeout');
     expect(rows[2].textContent).toContain('Deadline exceeded');
     expect(rows[2].textContent).toContain('42 ms');
+    harness.fixture.destroy();
+  }));
+
+  it('groups retained differences by provider and expands only available values', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    api.listeners.mockReturnValue(of([listener('one')]));
+    api.monitoring.mockReturnValue(of({
+      history: [{
+        id: 13, listenerId: 'one', timestamp: '2026-01-01T00:00:00Z',
+        success: false, outcome: 'rejected', method: 'eth_call',
+        agreeingProviders: 1, totalProviders: 3, durationMs: 42, timedOutProviders: 0, disagreements: 2,
+        details: {
+          groups: [{ endpointIds: ['a'], count: 1 }, { endpointIds: ['b'], count: 1 }, { endpointIds: ['c'], count: 1 }],
+          outcomes: [
+            { endpointId: 'a', endpointName: 'Alpha', status: 'unresolved' },
+            { endpointId: 'b', endpointName: 'Beta', status: 'disagreeing' },
+            { endpointId: 'c', endpointName: 'Gamma', status: 'disagreeing' },
+          ],
+        },
+      }], statistics: null,
+    }));
+    const longValue = 'x'.repeat(160);
+    api.diagnostics.mockReturnValue(of({ diagnostics: {
+      endpoints: [
+        { endpointId: 'a', state: 'completed', group: 1, responseOmitted: 'Payload omitted due to size.' },
+        { endpointId: 'b', state: 'completed', group: 2, original: '{"ok":true}' },
+        { endpointId: 'c', state: 'completed', group: 3, responseOmitted: 'Payload omitted due to size.' },
+      ],
+      structuralDifferences: {
+        baselineGroup: 1, truncated: true, groupTruncation: { '3': true },
+        differences: [
+          { group: 2, path: '$["value"]', baseline: '1', value: longValue },
+          { group: 3, path: '$["height"]', baseline: '2', value: '3' },
+        ],
+      },
+    } }));
+    const element = start('/listeners/one/history');
+    click(element, 'View details');
+    expect(element.querySelector('[aria-label="Response differences"]')?.textContent).toContain('Baseline provider: Alpha');
+    const groups = element.querySelectorAll('.comparison-group');
+    expect(groups).toHaveLength(2);
+    expect(groups[0].textContent).toContain('Compared provider: Beta');
+    expect(groups[0].textContent).not.toContain('Comparison truncated');
+    expect(groups[1].textContent).toContain('Compared provider: Gamma');
+    expect(groups[1].textContent).toContain('Comparison truncated');
+    const value = groups[0].querySelector('td details');
+    expect(value?.open).toBe(false);
+    expect(value?.querySelector('summary')?.textContent).not.toContain(longValue);
+    value?.querySelector('summary')?.click();
+    expect(value?.open).toBe(true);
+    expect(value?.textContent).toContain(longValue);
+    const payloads = [...element.querySelectorAll('.response-diagnostics > details')]
+      .find((item) => item.querySelector('summary')?.textContent?.includes('Provider response payloads'));
+    expect(payloads?.querySelectorAll('details')).toHaveLength(1);
+    expect(payloads?.textContent).toContain('Alpha: Payload omitted');
+    expect(payloads?.textContent).toContain('Gamma: Payload omitted');
     harness.fixture.destroy();
   }));
 

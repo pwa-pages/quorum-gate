@@ -258,6 +258,7 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
       app.log,
       new RpcRequestVerifier(blockchainHandlers, verification),
       monitoringStore,
+      config.diagnosticMaxBytes,
     ),
   });
   registerErgoRestRoutes({

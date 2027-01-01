@@ -4,6 +4,7 @@ import type {
   VerificationDetails,
   VerificationDiagnostics,
 } from '@quorum-gate/shared-types';
+import { compareJsonSummary } from './playground-comparison';
 
 export interface ProviderOutcome {
   endpoint: import('@quorum-gate/shared-types').UpstreamEndpoint;
@@ -26,6 +27,9 @@ export interface ProviderOutcome {
 }
 
 const DIAGNOSTIC_MAX_BYTES = 128 * 1024;
+const MAX_SUMMARY_BYTES = 8 * 1024;
+const MAX_SUMMARY_DIFFERENCES = 32;
+const MAX_SUMMARY_FIELD_BYTES = 512;
 
 /** Credential-bearing strings of an endpoint, including their URL-encoded forms. */
 export function endpointSecrets(
@@ -66,6 +70,8 @@ export function createDiagnostics(
   incomingRequest?: string,
   outgoingResponse?: string,
   consensus?: VerificationDetails['consensus'],
+  summarizeDifferences = false,
+  options: { maxBytes?: number; identityKey?: (path: string) => string | undefined } = {},
 ): VerificationDiagnostics {
   const secrets = outcomes.flatMap(({ endpoint }) => endpointSecrets(endpoint));
   const excludedPaths = [...new Set(rules.map((rule) => rule.path.join('.')))];
@@ -118,6 +124,9 @@ export function createDiagnostics(
       };
     }),
   };
+  if (summarizeDifferences && groups.length > 1) {
+    diagnostics.structuralDifferences = structuralDifferences(outcomes, groups, secrets, options);
+  }
   for (const [field, text] of [
     ['incomingRequest', incomingRequest],
     ['outgoingResponse', outgoingResponse],
@@ -218,6 +227,160 @@ export function createDiagnostics(
       endpoints: [],
       omitted: 'Endpoint diagnostics exceeded the storage limit.',
     };
+  }
+  return fitDiagnostics(diagnostics, options.maxBytes ?? DIAGNOSTIC_MAX_BYTES);
+}
+
+function structuralDifferences(
+  outcomes: ProviderOutcome[],
+  groups: Array<{ endpointIds: string[] }>,
+  secrets: string[],
+  options: { maxBytes?: number; identityKey?: (path: string) => string | undefined },
+): NonNullable<VerificationDiagnostics['structuralDifferences']> {
+  const summary: NonNullable<VerificationDiagnostics['structuralDifferences']> = {
+    baselineGroup: 1, differences: [], truncated: false,
+  };
+  const document = (endpointIds: string[]) => {
+    for (const endpointId of endpointIds) {
+      const outcome = outcomes.find((item) => item.endpoint.id === endpointId && item.status === 'valid');
+      if (!outcome?.body || outcome.normalized === undefined) {continue;}
+      const { body, normalized: normalizedText } = outcome;
+      try {
+        const original: unknown = JSON.parse(body);
+        const normalized: unknown = JSON.parse(normalizedText);
+        const serialized = JSON.stringify(original);
+        const serializedNormalized = JSON.stringify(normalized);
+        if (containsAuthorizationHeader(original) || containsAuthorizationHeader(normalized) ||
+            secrets.some((secret) => body.includes(secret) ||
+              serialized.includes(JSON.stringify(secret).slice(1, -1)) ||
+              normalizedText.includes(JSON.stringify(secret).slice(1, -1)) ||
+              serializedNormalized.includes(JSON.stringify(secret).slice(1, -1)))) {
+          continue;
+        }
+        return outcome;
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
+  };
+  const baseline = document(groups[0].endpointIds);
+  if (!baseline?.normalized) {
+    summary.truncated = true;
+    summary.groupTruncation = Object.fromEntries(groups.slice(1).map((_, index) => [String(index + 2), true]));
+    return summary;
+  }
+  const truncatedGroups: Record<string, boolean> = {};
+  const mark = (group: number) => { summary.truncated = true; truncatedGroups[group] = true; };
+  const budget = Math.min(MAX_SUMMARY_BYTES, Math.floor((options.maxBytes ?? DIAGNOSTIC_MAX_BYTES) / 2));
+  const fieldBudget = Math.max(24, Math.min(MAX_SUMMARY_FIELD_BYTES,
+    Math.floor((budget / (groups.length - 1) - 80) / 3)));
+  const compact = (value: string, group: number): string => {
+    if (Buffer.byteLength(value) <= fieldBudget) {return value;}
+    mark(group);
+    let prefix = '';
+    for (const character of value) {
+      if (Buffer.byteLength(prefix) + Buffer.byteLength(character) > fieldBudget - 14) {break;}
+      prefix += character;
+    }
+    return `${prefix}...[truncated]`;
+  };
+  const candidates: Array<Array<{ group: number; path: string; baseline: string; value: string }>> = [];
+  for (let index = 1; index < groups.length; index++) {
+    const group = index + 1;
+    const list: Array<{ group: number; path: string; baseline: string; value: string }> = [];
+    candidates.push(list);
+    const other = document(groups[index].endpointIds);
+    if (!other?.normalized) {
+      mark(group);
+      continue;
+    }
+    if (baseline.httpStatus !== other.httpStatus) {
+      list.push({ group, path: '$httpStatus', baseline: String(baseline.httpStatus ?? '(missing)'), value: String(other.httpStatus ?? '(missing)') });
+    }
+    const compared = compareJsonSummary(baseline.normalized, other.normalized, options.identityKey);
+    if (compared.truncated) {mark(group);}
+    for (const difference of compared.differences) {
+      list.push({ group, path: difference.path, baseline: difference.baseline, value: difference.value });
+    }
+  }
+  const groupBudget = Math.floor(Math.max(0, budget - Buffer.byteLength(JSON.stringify(summary))) / candidates.length);
+  const groupBytes = new Map<number, number>();
+  for (let round = 0; candidates.some((list) => round < list.length); round++) {
+    for (const list of candidates) {
+      const item = list[round];
+      if (!item) {continue;}
+      const difference = {
+        group: item.group, path: compact(item.path, item.group),
+        baseline: compact(item.baseline, item.group), value: compact(item.value, item.group),
+      };
+      const differenceBytes = Buffer.byteLength(JSON.stringify(difference)) + 1;
+      if (summary.differences.length >= MAX_SUMMARY_DIFFERENCES ||
+          (groupBytes.get(item.group) ?? 0) + differenceBytes > groupBudget ||
+          Buffer.byteLength(JSON.stringify(summary)) + differenceBytes > budget) {
+        mark(item.group);
+        continue;
+      }
+      summary.differences.push(difference);
+      groupBytes.set(item.group, (groupBytes.get(item.group) ?? 0) + differenceBytes);
+    }
+  }
+  if (Object.keys(truncatedGroups).length) {summary.groupTruncation = truncatedGroups;}
+  return summary;
+}
+
+function fitDiagnostics(diagnostics: VerificationDiagnostics, maxBytes: number): VerificationDiagnostics {
+  const size = () => Buffer.byteLength(JSON.stringify(diagnostics));
+  const omitted = 'Payload omitted due to the diagnostic storage limit.';
+  if (size() <= maxBytes) {return diagnostics;}
+  for (const endpoint of diagnostics.endpoints) {
+    if (size() <= maxBytes) {break;}
+    if (endpoint.normalized !== undefined) {
+      delete endpoint.normalized;
+      endpoint.normalizationOmitted = omitted;
+    }
+  }
+  for (const field of ['incomingRequest', 'outgoingResponse'] as const) {
+    if (size() <= maxBytes) {break;}
+    if (diagnostics[field] !== undefined) {
+      delete diagnostics[field];
+      diagnostics[field === 'incomingRequest' ? 'requestOmitted' : 'responseOmitted'] = omitted;
+    }
+  }
+  for (const endpoint of diagnostics.endpoints) {
+    if (size() <= maxBytes) {break;}
+    if (endpoint.original !== undefined) {
+      delete endpoint.original;
+      endpoint.responseOmitted = omitted;
+    }
+  }
+  if (size() > maxBytes) {
+    diagnostics.omitted = 'Some diagnostic metadata was omitted due to the storage limit.';
+    delete diagnostics.consensus;
+    delete diagnostics.excludedPaths;
+    for (const endpoint of diagnostics.endpoints) {
+      if (size() <= maxBytes) {break;}
+      delete endpoint.error;
+      delete endpoint.latencyMs;
+      delete endpoint.normalizationOmitted;
+    }
+    while (size() > maxBytes && diagnostics.endpoints.length) {
+      diagnostics.endpoints.pop();
+    }
+  }
+  const summary = diagnostics.structuralDifferences;
+  while (size() > maxBytes && summary?.differences.length) {
+    const counts = new Map<number, number>();
+    for (const item of summary.differences) {counts.set(item.group, (counts.get(item.group) ?? 0) + 1);}
+    const group = [...counts].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+    let index = summary.differences.length - 1;
+    while (summary.differences[index].group !== group) {index--;}
+    summary.differences.splice(index, 1);
+    summary.truncated = true;
+    (summary.groupTruncation ??= {})[group] = true;
+  }
+  if (size() > maxBytes) {
+    return { endpoints: [], omitted: 'Endpoint diagnostics exceeded the storage limit.' };
   }
   return diagnostics;
 }

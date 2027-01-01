@@ -124,6 +124,12 @@ export interface VerificationDetails {
 
 export interface VerificationDiagnostics {
   consensus?: VerificationDetails['consensus'];
+  structuralDifferences?: {
+    baselineGroup: number;
+    differences: Array<{ group: number; path: string; baseline: string; value: string }>;
+    truncated: boolean;
+    groupTruncation?: Record<string, boolean>;
+  };
   incomingRequest?: string;
   outgoingResponse?: string;
   requestOmitted?: string;

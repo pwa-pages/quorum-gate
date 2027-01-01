@@ -94,18 +94,31 @@
       } @else if (diagnosticsError()) {
       <p class="notice error" role="alert">Failed to load diagnostics: {{ diagnosticsError() }}</p>
       } @else if (differences(); as comparison) {
-      @if (comparison.differences.length) {
-      <p class="muted">Normalized responses compared against {{ baselineGroup() === null ? 'the retained baseline response' : 'group ' + baselineGroup() }}.</p>
+      @if (comparison.differences.length || (diagnostics()?.structuralDifferences && comparedGroups(record).length)) {
+      <p class="muted">Baseline provider: {{ groupNames(record, baselineGroup()) }}.</p>
+      @for (group of comparedGroups(record); track group) {
+      <section class="comparison-group">
+      <h5>Compared provider: {{ groupNames(record, group) }}</h5>
+      <p class="muted">{{ groupDifferenceCount(group) }} recorded difference(s)@if (groupTruncated(group)) { · Comparison truncated or unavailable}.</p>
+      @if (groupDifferenceCount(group)) {
       <div class="table-wrap">
         <table class="data-table difference-table">
-          <thead><tr><th scope="col">Field path</th><th scope="col">{{ baselineGroup() === null ? 'Baseline response' : 'Group ' + baselineGroup() }}</th><th scope="col">Other group</th><th scope="col">Value</th></tr></thead>
+          <thead><tr><th scope="col">Field</th><th scope="col">Baseline value</th><th scope="col">Compared provider value</th></tr></thead>
           <tbody>
             @for (difference of comparison.differences; track $index) {
-            <tr><td><code>{{ difference.path }}</code></td><td><code>{{ difference.baseline }}</code></td><td>Group {{ difference.group }}</td><td><code>{{ difference.value }}</code></td></tr>
+            @if (difference.group === group) {
+            <tr><td><code>{{ difference.path }}</code></td>
+              <td>@if (difference.baseline.length > 120) { <details><summary><code>{{ shortValue(difference.baseline) }}</code></summary><code>{{ difference.baseline }}</code></details> } @else { <code>{{ difference.baseline }}</code> }</td>
+              <td>@if (difference.value.length > 120) { <details><summary><code>{{ shortValue(difference.value) }}</code></summary><code>{{ difference.value }}</code></details> } @else { <code>{{ difference.value }}</code> }</td>
+            </tr>
+            }
             }
           </tbody>
         </table>
       </div>
+      }
+      </section>
+      }
       } @else if (multipleResponseGroups(record) || comparison.unavailableGroups.length || comparison.truncated || diagnostics()?.omitted) {
       <p>Response differences are unavailable in the retained diagnostics.</p>
       } @else {
@@ -119,6 +132,9 @@
       }
       @if (comparison.truncated) {
       <p class="muted">Diagnostics or differences were truncated; the comparison may be incomplete.</p>
+      }
+      @if (payloadsOmitted()) {
+      <p class="muted">One or more provider response payloads were omitted and cannot be expanded.</p>
       }
       @if (diagnostics()?.excludedPaths?.length) {
       <p class="muted">Excluded from comparison: {{ diagnostics()!.excludedPaths!.join(', ') }}.</p>
@@ -181,13 +197,14 @@
         <summary>Provider response payloads</summary>
         <div class="diagnostic-content">
           @for (endpoint of diagnostics()?.endpoints ?? []; track endpoint.endpointId) {
+          @if (endpoint.original !== undefined) {
           <details class="diagnostic-disclosure">
             <summary>{{ endpointName(record, endpoint.endpointId) }}</summary>
             <div class="diagnostic-content">
-              @if (endpoint.original !== undefined) { <app-history-json [value]="endpoint.original" /> }
-              @else { <p>{{ endpoint.responseOmitted ?? 'Response payload unavailable.' }}</p> }
+              <app-history-json [value]="endpoint.original" />
             </div>
           </details>
+          } @else { <p>{{ endpointName(record, endpoint.endpointId) }}: {{ endpoint.responseOmitted ?? 'Response payload unavailable.' }}</p> }
           } @empty { <p>Provider response payloads unavailable.</p> }
         </div>
       </details>

@@ -80,6 +80,14 @@
   min-width: 560px;
 }
 
+.comparison-group {
+  margin-top: 16px;
+}
+
+.comparison-group h5 {
+  margin: 0;
+}
+
 .difference-table code,
 .provider-table td:last-child {
   overflow-wrap: anywhere;

@@ -417,7 +417,11 @@ SQLite snapshots are limited by `monitoringRetention` and
 `monitoringMaxRecords`; diagnostics use `diagnosticRetentionDays`,
 `diagnosticMaxRecords`, and `diagnosticMaxBytes`, independently of history.
 Diagnostics that fit the byte limit retain JSON payloads; larger diagnostics
-are compacted and omit payloads. Older compacted records cannot be recovered.
+are compacted and omit payloads. Rejected structural quorum requests also retain
+a bounded, group-balanced comparison of normalized responses when safe to do
+so, even when large responses are omitted. The history view identifies the
+providers and indicates truncation per group. Sensitive responses are excluded.
+Older compacted records cannot be recovered.
 Rollups use the configured hourly and daily retention periods. Maintenance runs
 in bounded batches at the 30-second flush interval, even when idle. Under
 `monitoringStorageBudgetBytes` pressure, the oldest monitoring data is evicted

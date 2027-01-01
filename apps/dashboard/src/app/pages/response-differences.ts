@@ -10,6 +10,7 @@ export interface ResponseDifference {
 
 export interface CompactDiagnosticDocument {
   format: 'quorumgate-compact-v1';
+  baselineGroup?: number;
   endpoints: VerificationDiagnostics['endpoints'];
   differences: ResponseDifference[];
   payloadsOmitted: true;
@@ -27,6 +28,14 @@ export function responseDifferences(
     return {
       differences: diagnostics.differences,
       truncated: diagnostics.truncated,
+      unavailableGroups: [],
+    };
+  }
+
+  if ('structuralDifferences' in diagnostics && diagnostics.structuralDifferences) {
+    return {
+      differences: diagnostics.structuralDifferences.differences,
+      truncated: diagnostics.structuralDifferences.truncated,
       unavailableGroups: [],
     };
   }

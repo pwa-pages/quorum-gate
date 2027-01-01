@@ -522,10 +522,48 @@ export class History extends PageState {
   protected baselineGroup(): number | null {
     const diagnostics = this.diagnostics();
     if (diagnostics && 'format' in diagnostics) {
-      return null;
+      return 'baselineGroup' in diagnostics && typeof diagnostics.baselineGroup === 'number'
+        ? diagnostics.baselineGroup : null;
     }
+    if (diagnostics?.structuralDifferences) {return diagnostics.structuralDifferences.baselineGroup;}
     const groups = this.diagnostics()?.endpoints.flatMap((item) => item.group === undefined ? [] : [item.group]) ?? [];
     return groups.length ? Math.min(...groups) : null;
+  }
+  protected groupNames(record: VerificationRecord, group: number | null): string {
+    if (group === null) {return 'Retained baseline response';}
+    const ids = record.details?.groups[group - 1]?.endpointIds ??
+      this.diagnostics()?.endpoints.filter((endpoint) => endpoint.group === group).map((endpoint) => endpoint.endpointId) ?? [];
+    return ids.length ? ids.map((id) => this.endpointName(record, id)).join(', ') : `Group ${group}`;
+  }
+  protected comparedGroups(record: VerificationRecord): number[] {
+    const baseline = this.baselineGroup();
+    const ids = new Set<number>(this.differences()?.differences.map((item) => item.group) ?? []);
+    for (const endpoint of this.diagnostics()?.endpoints ?? []) {
+      if (endpoint.group !== undefined && endpoint.group !== baseline) {ids.add(endpoint.group);}
+    }
+    for (let index = 0; index < (record.details?.groups.length ?? 0); index++) {
+      if (index + 1 !== baseline) {ids.add(index + 1);}
+    }
+    return [...ids].sort((a, b) => a - b);
+  }
+  protected groupTruncated(group: number): boolean {
+    const diagnostics = this.diagnostics();
+    if (diagnostics && 'groupTruncation' in diagnostics && diagnostics.groupTruncation &&
+        typeof diagnostics.groupTruncation === 'object' && String(group) in diagnostics.groupTruncation) {
+      return true;
+    }
+    return Boolean(diagnostics?.structuralDifferences?.groupTruncation?.[String(group)]);
+  }
+  protected groupDifferenceCount(group: number): number {
+    return this.differences()?.differences.filter((difference) => difference.group === group).length ?? 0;
+  }
+  protected shortValue(value: string): string {
+    return value.length > 120 ? `${value.slice(0, 120)}…` : value;
+  }
+  protected payloadsOmitted(): boolean {
+    const diagnostics = this.diagnostics();
+    return Boolean(diagnostics && (('payloadsOmitted' in diagnostics && diagnostics.payloadsOmitted) ||
+      diagnostics.endpoints.some((endpoint) => endpoint.responseOmitted)));
   }
   protected multipleResponseGroups(record: VerificationRecord): boolean {
     const groups = this.diagnostics()?.endpoints.flatMap((item) => item.group === undefined ? [] : [item.group]) ?? [];

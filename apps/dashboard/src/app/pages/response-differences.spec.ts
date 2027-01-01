@@ -71,4 +71,21 @@ describe('response group differences', () => {
       unavailableGroups: [],
     });
   });
+
+  it('displays precomputed differences when large responses were omitted', () => {
+    const result = responseDifferences({
+      endpoints: [
+        { endpointId: 'a', state: 'completed', group: 1 },
+        { endpointId: 'b', state: 'completed', group: 2 },
+      ],
+      structuralDifferences: {
+        baselineGroup: 1, truncated: false,
+        differences: [{ group: 2, path: '$["value"]', baseline: '9223372036854775807', value: '9223372036854775808' }],
+      },
+    });
+    expect(result).toEqual({
+      differences: [{ group: 2, path: '$["value"]', baseline: '9223372036854775807', value: '9223372036854775808' }],
+      truncated: false, unavailableGroups: [],
+    });
+  });
 });

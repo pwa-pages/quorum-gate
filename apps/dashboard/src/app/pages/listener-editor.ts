@@ -32,7 +32,7 @@ export class ListenerEditor extends PageState {
     blockchain: new FormControl<BlockchainId>('bsc', { nonNullable: true }),
     enabled: new FormControl(false, { nonNullable: true }),
     quorum: new FormControl<number | null>(1),
-    timeoutMs: new FormControl<number | null>(10000),
+    timeoutMs: new FormControl<number | null>(30000),
     diagnosticResponses: new FormControl(false, { nonNullable: true }),
   });
 
@@ -70,7 +70,7 @@ export class ListenerEditor extends PageState {
                 blockchain: 'bsc',
                 enabled: false,
                 quorum: 1,
-                timeoutMs: 10000,
+                timeoutMs: 30000,
                 diagnosticResponses: false,
               },
         );

@@ -166,6 +166,77 @@ function parseComparisonJson(text: string): ComparisonValue {
   return comparisonNodeValue(root, text);
 }
 
+export function compareJsonSummary(
+  leftText: string,
+  rightText: string,
+  identityKey?: (path: string) => string | undefined,
+): { differences: Array<{ path: string; baseline: string; value: string }>; truncated: boolean } {
+  const left = parseComparisonJson(leftText);
+  const right = parseComparisonJson(rightText);
+  const queue: Array<{ path: string; left?: ComparisonValue; right?: ComparisonValue }> = [
+    { path: '$', left, right },
+  ];
+  const differences: Array<{ path: string; baseline: string; value: string; priority: number }> = [];
+  let visited = 0;
+  let next = 0;
+  let truncated = false;
+  const add = (path: string, a: string, b: string, priority: number) => {
+    differences.push({ path, baseline: a, value: b, priority });
+  };
+  while (next < queue.length) {
+    if (++visited > 10000 || differences.length >= 100) {
+      truncated = true;
+      break;
+    }
+    const current = queue[next++];
+    if (!current) {break;}
+    const { path, left: a, right: b } = current;
+    if (!a || !b || a.kind !== b.kind) {
+      add(path, formatComparisonValue(a), formatComparisonValue(b), 2);
+      continue;
+    }
+    if (a.kind === 'object' && b.kind === 'object') {
+      const key = identityKey?.(path);
+      const aId = key ? a.value.get(key) : undefined;
+      const bId = key ? b.value.get(key) : undefined;
+      if (key && aId?.kind === 'string' && bId?.kind === 'string' && aId.value !== bId.value) {
+        add(`${path}[${JSON.stringify(key)}]`, formatComparisonValue(aId), formatComparisonValue(bId), 0);
+        continue;
+      }
+      const keys = [...new Set([...a.value.keys(), ...b.value.keys()])];
+      const shared = keys.filter((item) => a.value.has(item) && b.value.has(item)).length;
+      if (keys.length >= 4 && shared * 3 < keys.length) {
+        add(path, `{keys: ${[...a.value.keys()].slice(0, 3).join(', ')}}`,
+          `{keys: ${[...b.value.keys()].slice(0, 3).join(', ')}}`, 2);
+        continue;
+      }
+      keys.sort((x, y) => Number(!/^(id|.*id|height|hash|number)$/i.test(x)) -
+        Number(!/^(id|.*id|height|hash|number)$/i.test(y)) || x.localeCompare(y));
+      const remaining = Math.max(0, 10000 - visited - (queue.length - next));
+      if (keys.length > remaining) {truncated = true;}
+      for (const item of keys.slice(0, remaining)) {
+        queue.push({ path: `${path}[${JSON.stringify(item)}]`, left: a.value.get(item), right: b.value.get(item) });
+      }
+    } else if (a.kind === 'array' && b.kind === 'array') {
+      if (a.value.length !== b.value.length) {
+        add(`${path}.length`, String(a.value.length), String(b.value.length), 0);
+      }
+      const length = Math.max(a.value.length, b.value.length);
+      const remaining = Math.max(0, 10000 - visited - (queue.length - next));
+      if (length > remaining) {truncated = true;}
+      for (let index = 0; index < Math.min(length, remaining); index++) {
+        queue.push({ path: `${path}[${index}]`, left: a.value[index], right: b.value[index] });
+      }
+    } else if (a.value !== b.value) {
+      const priority = a.kind === 'number' || /(?:id|hash|height|number)"\]$/i.test(path) ? 0 : 1;
+      add(path, formatComparisonValue(a), formatComparisonValue(b), priority);
+    }
+  }
+  differences.sort((a, b) => a.priority - b.priority ||
+    (a.baseline.length + a.value.length) - (b.baseline.length + b.value.length) || a.path.localeCompare(b.path));
+  return { differences: differences.map(({ path, baseline, value }) => ({ path, baseline, value })), truncated };
+}
+
 function comparisonNodeValue(node: JsonNode, text: string): ComparisonValue {
   if (node.type === 'object') {
     const entries = new Map<string, ComparisonValue>();

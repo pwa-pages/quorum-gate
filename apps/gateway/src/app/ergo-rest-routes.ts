@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { canonicalLosslessJson, isValidQuorum, verifyQuorum } from '@quorum-gate/core';
 import { parseTree } from 'jsonc-parser';
-import { ERGO_API_OPERATIONS, ergoConsensusStrategy, findErgoApiOperation, normalizeErgoTransactionTotal, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
+import { ERGO_API_OPERATIONS, ergoConsensusStrategy, ergoDiagnosticIdentityKey, findErgoApiOperation, normalizeErgoTransactionTotal, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
 import type { RpcListener, UpstreamEndpoint } from '@quorum-gate/shared-types';
 
 import type { GatewayConfig } from './config';
@@ -97,6 +97,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
             body: rawBody ?? '',
             timeoutMs,
             maxResponseBytes,
+            diagnosticMaxBytes: config.diagnosticMaxBytes,
             started,
             semaphore,
             verification,
@@ -288,6 +289,8 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           diagnostics = createDiagnostics(
             restDiagnosticOutcomes(outcomes, strategy?.id === 'ergo-transaction-page'), decisionGroups, [], rawBody,
             selected ? selected.body : JSON.stringify(rejection), details.consensus,
+            !selected && (!strategy || strategy.id === 'ergo-transaction-page'),
+            { maxBytes: config.diagnosticMaxBytes, identityKey: (path) => ergoDiagnosticIdentityKey(operation.operationId, path) },
           );
         } catch (error) {
           app.log.warn({ err: error }, 'Ergo request diagnostics could not be recorded');
@@ -528,6 +531,7 @@ async function forwardTransaction(
     body: string;
     timeoutMs: number;
     maxResponseBytes: number;
+    diagnosticMaxBytes: number;
     started: number;
     semaphore: UpstreamSemaphore;
     verification: RpcVerificationService;
@@ -581,7 +585,8 @@ async function forwardTransaction(
   let diagnostics;
   if (args.listener.diagnosticResponses !== false) {
     try {
-      diagnostics = createDiagnostics(restDiagnosticOutcomes([outcome]), [], [], args.body, responseBody);
+      diagnostics = createDiagnostics(restDiagnosticOutcomes([outcome]), [], [], args.body, responseBody,
+        undefined, false, { maxBytes: args.diagnosticMaxBytes });
     } catch (error) {
       args.logger.warn({ err: error }, 'Ergo request diagnostics could not be recorded');
     }
