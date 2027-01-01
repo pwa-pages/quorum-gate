@@ -79,12 +79,15 @@ describe('Ergo transaction consensus', () => {
     expect(evaluate([count('1'), '{"items":[],"total":2,"nested":{"total":3}}'], 2).state).toBe('rejected');
   });
 
-  it('routes only explicit limits for the targeted operation', () => {
+  it('routes omitted and explicit limits for the targeted operation', () => {
     const operation = ERGO_API_OPERATIONS.find((item) => item.operationId === 'getTxsByAddress');
     if (!operation) {throw new Error('Missing operation');}
     expect(ergoConsensusStrategy(operation, new URLSearchParams('limit=0')).id).toBe('ergo-transaction-count-selection');
+    expect(ergoConsensusStrategy(operation, new URLSearchParams('limit=5')).id).toBe('ergo-transaction-page');
     expect(ergoConsensusStrategy(operation, new URLSearchParams('limit=100')).id).toBe('ergo-transaction-page');
-    expect(ergoConsensusStrategy(operation, new URLSearchParams()).id).toBe('strict-equality');
+    expect(ergoConsensusStrategy(operation, new URLSearchParams()).id).toBe('ergo-transaction-page');
+    expect(ergoConsensusStrategy(operation).id).toBe('ergo-transaction-page');
     expect(ergoConsensusStrategy(operation, new URLSearchParams('limit=-1')).id).toBe('strict-equality');
+    expect(ergoConsensusStrategy(operation, new URLSearchParams('limit=invalid')).id).toBe('strict-equality');
   });
 });

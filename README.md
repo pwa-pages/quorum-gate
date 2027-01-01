@@ -258,12 +258,12 @@ reflects Rosen's scanner page size, not a proof of transaction availability.
 The selected total is not independently verified, and coordinated or modest
 over-reporting remains possible.
 
-With explicit `limit>0`, the same operation requires structural agreement
-except for the top-level `total`; nested totals, transaction contents, ordering,
-and status still matter. Numbers are compared losslessly and the selected
-provider's original response is returned. An omitted limit retains strict
-structural comparison. Verification-scope headers distinguish count selection
-and page comparison from full structural agreement.
+With an omitted limit (defaulting to 5) or explicit `limit>0`, the same
+operation requires structural agreement except for the top-level `total`;
+nested totals, transaction contents, ordering, and status still matter.
+Numbers are compared losslessly and the selected provider's original response
+is returned. Verification-scope headers distinguish count selection and page
+comparison from full structural agreement.
 
 Discovery keeps the configured historical reference for block and transaction
 cases separate from a recent logs reference, initially about ten blocks behind

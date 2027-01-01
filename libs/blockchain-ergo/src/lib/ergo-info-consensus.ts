@@ -183,9 +183,9 @@ export class QuorumRelativeMinimumStrategy implements ConsensusStrategy {
 
 export function ergoConsensusStrategy(operation: ErgoApiOperation, query?: URLSearchParams): ConsensusStrategy {
   if (operation.operationId === 'getTxsByAddress') {
-    const limit = query?.get('limit');
-    if (limit !== null && limit !== undefined && Number(limit) === 0) {return new ErgoTransactionCountStrategy();}
-    if (limit !== null && limit !== undefined && Number(limit) > 0) {return new ErgoTransactionPageStrategy();}
+    const limit = Number(query?.get('limit') ?? 5);
+    if (limit === 0) {return new ErgoTransactionCountStrategy();}
+    if (limit > 0) {return new ErgoTransactionPageStrategy();}
   }
   return operation.consensusStrategy === 'quorum-relative-minimum'
     ? new QuorumRelativeMinimumStrategy('ergo-quorum-relative-minimum', ERGO_INFO_MAX_HEIGHT_LAG)
