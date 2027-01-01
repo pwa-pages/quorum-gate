@@ -69,8 +69,17 @@
       <p>Single-provider forwarding; not quorum verified.</p>
       } @else if (record.details?.consensus; as consensus) {
       <p>Required quorum: <strong>{{ consensus.requiredQuorum }}</strong> · Valid responses: <strong>{{ consensus.validResponses }}</strong> · Configured providers: {{ record.totalProviders }} · Providers contacted: {{ contactedCount(record) ?? 'Unknown' }}</p>
-      <p>{{ record.agreeingProviders }} {{ consensus.strategy === 'ergo-quorum-relative-minimum' ? 'eligible for height selection' : consensus.agreement === 'support' ? (consensus.selectedEndpoint ? 'support the selected height' : 'support height selection') : 'in the largest response group' }}@if (consensus.selectedEndpoint) { · Selected: {{ endpointName(record, consensus.selectedEndpoint) }}}</p>
-      @if (consensus.agreement === 'support') {
+      <p>{{ record.agreeingProviders }} {{ consensus.strategy === 'ergo-quorum-relative-minimum' ? 'eligible for height selection' : consensus.strategy === 'ergo-transaction-count-selection' ? 'eligible for count selection' : consensus.strategy === 'ergo-transaction-page' ? 'agree except for total' : consensus.agreement === 'support' ? (consensus.selectedEndpoint ? 'support the selected height' : 'support height selection') : 'in the largest response group' }}@if (consensus.selectedEndpoint) { · Selected: {{ endpointName(record, consensus.selectedEndpoint) }}}</p>
+      @if (consensus.strategy === 'ergo-transaction-count-selection') {
+      <p class="muted">Count selection is bounded by the quorum reference; the selected total is not independently verified.</p>
+      @if (consensus.diagnostics; as diagnostics) {
+      <p>Reference: {{ diagnostics['referenceTotal'] ?? '—' }} · Tolerance: {{ diagnostics['countTolerance'] ?? '—' }} · Maximum: {{ diagnostics['maximumAcceptableTotal'] ?? '—' }} · Selected total: {{ diagnostics['selectedTotal'] ?? '—' }}</p>
+      <p>Reported totals: @for (entry of diagnosticEntries(diagnostics['reportedTotals']); track entry[0]) { {{ endpointName(record, entry[0]) }}: {{ entry[1] }}; }</p>
+      <p>Excluded providers: {{ diagnostics['excludedEndpoints'] | json }}</p>
+      }
+      } @else if (consensus.strategy === 'ergo-transaction-page') {
+      <p class="muted">Responses agree structurally except for the top-level total, which is not independently verified.</p>
+      } @else if (consensus.agreement === 'support') {
       <p class="muted">Height support does not imply identical responses. Other fields are not quorum-verified.</p>
       }
       } @else {
@@ -201,6 +210,12 @@
     </section>
   </section>
   } @else {
+  @if (clearHistoryError()) {
+  <div class="notice error" role="alert">Failed to clear history: {{ clearHistoryError() }}</div>
+  }
+  <button type="button" class="button secondary danger-text" [disabled]="clearingHistory()" (click)="clearHistory()">
+    {{ clearingHistory() ? 'Clearing history…' : 'Clear history' }}
+  </button>
   <div class="history-filters">
     <label
       >Listener
@@ -306,6 +321,10 @@
             Insufficient valid responses
             } @else if (record.details?.consensus?.strategy === 'ergo-quorum-relative-minimum') {
             {{ record.agreeingProviders }} / {{ record.totalProviders }} eligible for height selection
+            } @else if (record.details?.consensus?.strategy === 'ergo-transaction-count-selection') {
+            {{ record.agreeingProviders }} / {{ record.totalProviders }} eligible for count selection
+            } @else if (record.details?.consensus?.strategy === 'ergo-transaction-page') {
+            {{ record.agreeingProviders }} / {{ record.totalProviders }} agree except for total
             } @else {
             {{ record.agreeingProviders }} / {{ record.totalProviders }} {{
             record.details?.consensus?.agreement === 'support' ? (record.success

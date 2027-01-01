@@ -248,6 +248,23 @@ guarantee indexed transaction availability, or verify other response fields.
 The response includes
 `x-quorumgate-verification-scope: fullHeight-selection`.
 
+For Ergo `POST /blockchain/transaction/byAddress`, an explicit `limit=0`
+selects a transaction count after all providers finish or time out. Responses
+must have an empty `items` array, a non-negative safe-integer `total`, and a
+quorum agreeing on status and every other field. Within that group, counts
+above the quorum-th highest count plus 100 are excluded; a quorum must remain,
+and the highest eligible count is returned unchanged. The 100-item tolerance
+reflects Rosen's scanner page size, not a proof of transaction availability.
+The selected total is not independently verified, and coordinated or modest
+over-reporting remains possible.
+
+With explicit `limit>0`, the same operation requires structural agreement
+except for the top-level `total`; nested totals, transaction contents, ordering,
+and status still matter. Numbers are compared losslessly and the selected
+provider's original response is returned. An omitted limit retains strict
+structural comparison. Verification-scope headers distinguish count selection
+and page comparison from full structural agreement.
+
 Discovery keeps the configured historical reference for block and transaction
 cases separate from a recent logs reference, initially about ten blocks behind
 the current height. It searches up to five earlier blocks for a matching log and
@@ -437,6 +454,11 @@ ISO-8601 `since` and `until` filters apply across pending and retained SQLite
 history. Records are ordered by descending record ID. The screen keeps a
 bounded window of records; return to latest to revisit newer records. Playground
 traffic is not included.
+The history page's Clear history action, or authenticated
+`DELETE /api/listeners/:id/history`, removes all retained history and request
+diagnostics for that listener, regardless of active filters. Provider health
+and historical performance rollups are retained; recent performance samples
+derived from the deleted history are removed.
 
 RPC requests update in-memory history, provider health, diagnostics, counters,
 and performance samples. Listener configuration is still persisted separately.

@@ -166,6 +166,165 @@ describe('QuorumGate gateway', () => {
     });
   });
 
+  it('uses identical transaction count and page consensus in production and Playground', async () => {
+    await app.close();
+    const monitoringStore = new InMemoryMonitoringStore();
+    app = createApp({
+      repository, monitoringStore,
+      config: {
+        logLevel: 'silent', developerMode: true,
+        managementApi: { bearerToken: 'test-secret-token-12345678901234567890', allowPrivateUpstreams: true },
+      },
+    });
+    let bodies = ['2863', '2872', '99999'].map((total) => `{"items":[],"total":${total}}`);
+    const statuses = [200, 200, 200];
+    const urls = await Promise.all(bodies.map((_, index) => startUpstream(() => ({ status: statuses[index], body: bodies[index] }))));
+    await saveListener({
+      ...activeListener('ergo-count', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', quorum: 2,
+    } as RpcListener);
+    const execute = async (limit?: string) => {
+      const suffix = limit === undefined ? '' : `?limit=${limit}`;
+      const production = await app.inject({
+        method: 'POST', url: `/rest/ergo-count/blockchain/transaction/byAddress${suffix}`,
+        headers: { 'content-type': 'application/json' }, payload: '"address"',
+      });
+      const playground = await app.inject({
+        method: 'POST', url: '/api/developer/playground/execute', headers: managementHeaders,
+        payload: {
+          listenerId: 'ergo-count', providerIds: ['0', '1', '2'],
+          testCases: [{ id: 'tx', request: {
+            restOperationId: 'getTxsByAddress', pathParameters: {},
+            queryParameters: limit === undefined ? {} : { limit }, body: '"address"',
+          } }],
+        },
+      });
+      return { production, result: playground.json().results[0] };
+    };
+    const countResult = await execute('0');
+    expect(countResult.production.statusCode).toBe(200);
+    expect(countResult.production.body).toBe(bodies[1]);
+    expect(countResult.production.headers['x-quorumgate-verification-scope']).toBe('transaction-count-selection');
+    expect(countResult.result.consensusEvaluations).toMatchObject({
+      strategy: 'ergo-transaction-count-selection',
+      decisions: [{ quorum: 2, state: 'accepted', endpointId: '1', diagnostics: {
+        reportedTotals: { '0': '2863', '1': '2872', '2': '99999' }, referenceTotal: '2872',
+        maximumAcceptableTotal: '2972', selectedTotal: '2872', excludedEndpoints: ['2'],
+      } }, { quorum: 3, state: 'rejected' }],
+    });
+    expect(monitoringStore.history('ergo-count')[0].details?.consensus?.diagnostics).toMatchObject({
+      selectedTotal: '2872', excludedEndpoints: ['2'],
+    });
+
+    bodies = ['{"items":[1],"total":3}', '{"items":[],"total":10}', '{"items":[],"total":11}'];
+    const invalid = await execute('0');
+    expect(invalid.production.body).toBe(bodies[2]);
+    expect(invalid.result.consensusEvaluations.decisions[0]).toMatchObject({
+      state: 'accepted', endpointId: '2', validResponses: 2, diagnostics: { invalidEndpoints: ['0'] },
+    });
+
+    bodies = ['1', '2', '3'].map((total) =>
+      `{"items":[{"value":9223372036854775807,"nested":{"total":4}}],"total":${total}}`);
+    const page = await execute('100');
+    expect(page.production.body).toBe(bodies[0]);
+    expect(page.result.consensusEvaluations.decisions[0]).toMatchObject({ state: 'accepted', endpointId: '0' });
+    expect(page.result.resolvedDifferences).toContainEqual(expect.objectContaining({ path: '$["total"]' }));
+    expect(page.result.normalizedDifferences.differences).toEqual([]);
+    const missing = await execute();
+    expect(missing.production.statusCode).toBe(502);
+    expect(missing.result.consensusEvaluations.decisions[0].state).toBe('rejected');
+    bodies[1] = bodies[1].replace('5807', '5806');
+    bodies[2] = bodies[2].replace('"total":4', '"total":5');
+    const different = await execute('100');
+    expect(different.production.statusCode).toBe(502);
+    expect(different.result.consensusEvaluations.decisions[0].state).toBe('rejected');
+    bodies[1] = bodies[0].replace('"total":1', '"total":2');
+    statuses[1] = 404;
+    const statusMismatch = await execute('100');
+    expect(statusMismatch.production.statusCode).toBe(502);
+    expect(statusMismatch.result.consensusEvaluations.decisions[0].state).toBe('rejected');
+  });
+
+  it('uses only responses collected before the timeout for transaction counts in both paths', async () => {
+    await app.close();
+    app = createApp({
+      repository,
+      config: {
+        logLevel: 'silent', developerMode: true,
+        managementApi: { bearerToken: 'test-secret-token-12345678901234567890', allowPrivateUpstreams: true },
+      },
+    });
+    const urls = await Promise.all([
+      startUpstream(() => ({ body: '{"items":[],"total":1}' })),
+      startUpstream(() => ({ body: '{"items":[],"total":2}' })),
+      startUpstream(() => ({ body: '{"items":[],"total":99999}' }), 300),
+    ]);
+    await saveListener({
+      ...activeListener('ergo-count-timeout', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', quorum: 2, timeoutMs: 120,
+    } as RpcListener);
+    const production = await app.inject({
+      method: 'POST', url: '/rest/ergo-count-timeout/blockchain/transaction/byAddress?limit=0',
+      headers: { 'content-type': 'application/json' }, payload: '"address"',
+    });
+    expect(production.body).toBe('{"items":[],"total":2}');
+    const playground = await app.inject({
+      method: 'POST', url: '/api/developer/playground/execute', headers: managementHeaders,
+      payload: {
+        listenerId: 'ergo-count-timeout', providerIds: ['0', '1', '2'], timeoutMs: 120,
+        testCases: [{ id: 'tx', request: {
+          restOperationId: 'getTxsByAddress', pathParameters: {}, queryParameters: { limit: '0' }, body: '"address"',
+        } }],
+      },
+    });
+    const result = playground.json().results[0];
+    expect(result.providerOutcomes[2].status).toBe('timeout');
+    expect(result.consensusEvaluations.decisions[0]).toMatchObject({
+      state: 'accepted', endpointId: '1', validResponses: 2, diagnostics: { selectedTotal: '2' },
+    });
+  });
+
+  it('waits for the last transaction count before selecting a result', async () => {
+    let release!: () => void;
+    let arrived!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { arrived = resolve; });
+    const server = createServer(async (_request, response) => {
+      arrived();
+      await blocked;
+      response.setHeader('content-type', 'application/json');
+      response.end('{"items":[],"total":110}');
+    });
+    upstreams.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {throw new Error('Expected TCP address');}
+    const urls = [
+      await startUpstream(() => ({ body: '{"items":[],"total":1}' })),
+      await startUpstream(() => ({ body: '{"items":[],"total":10}' })),
+      `http://127.0.0.1:${address.port}`,
+    ];
+    await saveListener({
+      ...activeListener('ergo-count-wait', urls.map((url, index) => ({
+        ...endpoint(String(index), url), transactionSubmissionEnabled: true,
+      }))),
+      blockchain: 'ergo', quorum: 2,
+    } as RpcListener);
+    let settled = false;
+    const pending = app.inject({
+      method: 'POST', url: '/rest/ergo-count-wait/blockchain/transaction/byAddress?limit=0',
+      headers: { 'content-type': 'application/json' }, payload: '"address"',
+    }).then((result) => { settled = true; return result; });
+    await reached;
+    expect(settled).toBe(false);
+    release();
+    expect((await pending).body).toBe('{"items":[],"total":110}');
+  });
+
   it('uses the same quorum-relative selection in production and Playground and waits for every provider', async () => {
     await app.close();
     const monitoringStore = new InMemoryMonitoringStore();

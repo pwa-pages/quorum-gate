@@ -127,8 +127,14 @@ export class PlaygroundInspector {
     return JSON.stringify(value, null, 2);
   }
 
-  protected entries(value: Record<string, string> | undefined): Array<[string, string]> {
-    return Object.entries(value ?? {});
+  protected entries(value: unknown): Array<[string, string]> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+      : [];
+  }
+
+  protected diagnosticNames(value: unknown): string {
+    return Array.isArray(value) ? this.names(value.filter((id): id is string => typeof id === 'string')) : '';
   }
 
   protected operationPath(method: string): string {

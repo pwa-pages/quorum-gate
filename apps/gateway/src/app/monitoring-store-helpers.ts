@@ -41,7 +41,7 @@ function boundedHeightDiagnostics(diagnostics: Record<string, unknown> | undefin
     ? `${value.slice(0, MONITORING_LIMITS.textLength)}... [truncated]`
     : value;
   const result: Record<string, unknown> = {};
-  for (const key of ['reportedHeights', 'heightDeficits']) {
+  for (const key of ['reportedHeights', 'heightDeficits', 'reportedTotals']) {
     const values = diagnostics[key];
     if (values && typeof values === 'object' && !Array.isArray(values)) {
       result[key] = Object.fromEntries(
@@ -51,7 +51,8 @@ function boundedHeightDiagnostics(diagnostics: Record<string, unknown> | undefin
       );
     }
   }
-  for (const key of ['selectedHeight', 'referenceHeight', 'heightTolerance', 'minimumAcceptableHeight']) {
+  for (const key of ['selectedHeight', 'referenceHeight', 'heightTolerance', 'minimumAcceptableHeight',
+    'selectedTotal', 'referenceTotal', 'countTolerance', 'maximumAcceptableTotal']) {
     const value = diagnostics[key];
     if (typeof value === 'string') {result[key] = text(value);}
   }
@@ -143,7 +144,8 @@ export function boundedDetails(
                   ),
                 }
               : {}),
-            ...(details.consensus.strategy === 'ergo-quorum-relative-minimum' && details.consensus.diagnostics
+            ...((details.consensus.strategy === 'ergo-quorum-relative-minimum' ||
+              details.consensus.strategy === 'ergo-transaction-count-selection') && details.consensus.diagnostics
               ? { diagnostics: boundedHeightDiagnostics(details.consensus.diagnostics) }
               : {}),
           },

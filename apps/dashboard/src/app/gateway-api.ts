@@ -239,6 +239,13 @@ export class GatewayApi {
     );
   }
 
+  clearHistory(listenerId: string) {
+    return this.http.delete<void>(
+      `/api/listeners/${encodeURIComponent(listenerId)}/history`,
+      { headers: this.headers },
+    );
+  }
+
   performance(
     listenerId: string,
     limit = 1000,

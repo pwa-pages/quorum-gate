@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { canonicalLosslessJson, isValidQuorum, verifyQuorum } from '@quorum-gate/core';
 import { parseTree } from 'jsonc-parser';
-import { ERGO_API_OPERATIONS, ergoConsensusStrategy, findErgoApiOperation, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
+import { ERGO_API_OPERATIONS, ergoConsensusStrategy, findErgoApiOperation, normalizeErgoTransactionTotal, type ErgoApiOperation } from '@quorum-gate/blockchain-ergo';
 import type { RpcListener, UpstreamEndpoint } from '@quorum-gate/shared-types';
 
 import type { GatewayConfig } from './config';
@@ -188,7 +188,9 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         (outcome): outcome is ProviderOutcome & { body: string; normalized: string } =>
           outcome.status === 'valid' && outcome.body !== undefined && outcome.normalized !== undefined,
       );
-      const heightStrategy = operation.consensusStrategy ? ergoConsensusStrategy(operation) : undefined;
+      const requestStrategy = ergoConsensusStrategy(operation, query);
+      const heightStrategy = operation.consensusStrategy ? requestStrategy : undefined;
+      const strategy = requestStrategy.id === 'strict-equality' ? undefined : requestStrategy;
       if (heightStrategy) {
         valid = valid.filter((outcome) => {
           if (outcome.httpStatus !== undefined && outcome.httpStatus >= 200 && outcome.httpStatus < 300) {
@@ -199,7 +201,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           return false;
         });
       }
-      const structuralDecision = heightStrategy ? undefined : verifyQuorum(
+      const structuralDecision = strategy ? undefined : verifyQuorum(
         valid.map((outcome) => ({
           endpointId: outcome.endpoint.id,
           normalized: outcome.normalized,
@@ -208,7 +210,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         listener.quorum,
         endpoints.length,
       );
-      const heightDecision = heightStrategy?.evaluate({
+      const heightDecision = strategy?.evaluate({
         responses: valid.map((outcome) => ({
           endpointId: outcome.endpoint.id, original: outcome.body, normalized: outcome.normalized,
         })),
@@ -220,7 +222,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         for (const outcome of valid) {
           if (invalidIds.includes(outcome.endpoint.id)) {
             outcome.status = 'invalid';
-            outcome.error = 'Invalid or missing fullHeight';
+            outcome.error = heightStrategy ? 'Invalid or missing fullHeight' : 'Invalid transaction count response';
           }
         }
         valid = valid.filter((outcome) => outcome.status === 'valid');
@@ -236,7 +238,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         ? heightDecision.supportingEndpoints
         : decisionGroups.find((group) => group.endpointIds.length >= listener.quorum)?.endpointIds ?? [];
       const comparedIds = decisionGroups[0]?.endpointIds ?? [];
-      const disagreed = heightDecision ? [] : decisionGroups.flatMap((group) => group.endpointIds).filter((id) => !comparedIds.includes(id));
+      const disagreed = heightStrategy ? [] : heightDecision?.disagreeingEndpoints ?? decisionGroups.flatMap((group) => group.endpointIds).filter((id) => !comparedIds.includes(id));
       const groups = decisionGroups.map((group) => ({
         endpointIds: group.endpointIds,
         count: group.endpointIds.length,
@@ -251,8 +253,8 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         restRequest: metadata.request,
         groups,
         consensus: {
-          strategy: heightStrategy?.id ?? 'rest-structural-quorum',
-          agreement: heightStrategy?.agreement ?? ('exact' as const),
+          strategy: strategy?.id ?? 'rest-structural-quorum',
+          agreement: strategy?.agreement ?? ('exact' as const),
           requiredQuorum: listener.quorum,
           validResponses: valid.length,
           decision: selected ? ('accepted' as const) : ('rejected' as const),
@@ -265,7 +267,6 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
             outcome.status === 'valid' ? 'unresolved' : outcome.status;
           if (outcome.status === 'valid') {
             if (agreeingIds.includes(outcome.endpoint.id)) {status = 'matching';}
-            else if (heightDecision) {status = 'unresolved';}
             else if (disagreed.includes(outcome.endpoint.id)) {status = 'disagreeing';}
           }
           return {
@@ -285,7 +286,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       if (listener.diagnosticResponses !== false) {
         try {
           diagnostics = createDiagnostics(
-            restDiagnosticOutcomes(outcomes), decisionGroups, [], rawBody,
+            restDiagnosticOutcomes(outcomes, strategy?.id === 'ergo-transaction-page'), decisionGroups, [], rawBody,
             selected ? selected.body : JSON.stringify(rejection), details.consensus,
           );
         } catch (error) {
@@ -302,7 +303,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           listenerId: listener.id,
           blockchain: listener.blockchain,
           method: operation.operationId,
-          consensusStrategy: heightStrategy?.id ?? 'rest-structural-quorum',
+          consensusStrategy: strategy?.id ?? 'rest-structural-quorum',
           executionMode: 'quorum-verified',
           quorum: listener.quorum,
           totalProviders: endpoints.length,
@@ -326,6 +327,8 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       }
       reply.header('x-quorumgate-verification', 'accepted');
       if (heightStrategy) {reply.header('x-quorumgate-verification-scope', 'fullHeight-selection');}
+      else if (strategy?.id === 'ergo-transaction-count-selection') {reply.header('x-quorumgate-verification-scope', 'transaction-count-selection');}
+      else if (strategy?.id === 'ergo-transaction-page') {reply.header('x-quorumgate-verification-scope', 'transaction-page-except-total');}
       reply.code(selected.httpStatus ?? 200);
       if (operation.responseContentType) {
         reply.type(operation.responseContentType);
@@ -634,11 +637,14 @@ export function ergoApiCatalogue(): readonly ErgoApiOperation[] {
   return ERGO_API_OPERATIONS;
 }
 
-function restDiagnosticOutcomes(outcomes: ProviderOutcome[]): ProviderOutcome[] {
+function restDiagnosticOutcomes(outcomes: ProviderOutcome[], normalizeTotal = false): ProviderOutcome[] {
   return outcomes.map((outcome) => {
     const prefix = `${outcome.httpStatus}:`;
-    return outcome.normalized?.startsWith(prefix)
-      ? { ...outcome, normalized: outcome.normalized.slice(prefix.length) || undefined }
+    const normalized = normalizeTotal && outcome.body !== undefined && outcome.normalized !== undefined
+      ? normalizeErgoTransactionTotal(outcome.body, outcome.normalized)
+      : outcome.normalized;
+    return normalized?.startsWith(prefix)
+      ? { ...outcome, normalized: normalized.slice(prefix.length) || undefined }
       : outcome;
   });
 }

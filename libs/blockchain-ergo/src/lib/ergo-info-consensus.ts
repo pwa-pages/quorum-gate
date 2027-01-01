@@ -6,6 +6,7 @@ import {
   type ConsensusStrategy,
 } from '@quorum-gate/core';
 import type { ErgoApiOperation } from './ergo-api-catalogue';
+import { ErgoTransactionCountStrategy, ErgoTransactionPageStrategy } from './ergo-transactions-consensus';
 
 /**
  * Extract a JSON integer without converting it through a JavaScript number.
@@ -180,7 +181,12 @@ export class QuorumRelativeMinimumStrategy implements ConsensusStrategy {
   }
 }
 
-export function ergoConsensusStrategy(operation: ErgoApiOperation): ConsensusStrategy {
+export function ergoConsensusStrategy(operation: ErgoApiOperation, query?: URLSearchParams): ConsensusStrategy {
+  if (operation.operationId === 'getTxsByAddress') {
+    const limit = query?.get('limit');
+    if (limit !== null && limit !== undefined && Number(limit) === 0) {return new ErgoTransactionCountStrategy();}
+    if (limit !== null && limit !== undefined && Number(limit) > 0) {return new ErgoTransactionPageStrategy();}
+  }
   return operation.consensusStrategy === 'quorum-relative-minimum'
     ? new QuorumRelativeMinimumStrategy('ergo-quorum-relative-minimum', ERGO_INFO_MAX_HEIGHT_LAG)
     : new StrictEqualityConsensusStrategy();

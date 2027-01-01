@@ -461,6 +461,18 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     );
   }
 
+  clearHistory(listenerId: string): number {
+    const history = this.listeners.get(listenerId);
+    const deleted = history?.size ?? 0;
+    for (const id of history?.keys() ?? []) {
+      this.events.delete(id);
+      this.failures.delete(id);
+    }
+    this.listeners.delete(listenerId);
+    this.counts.delete(listenerId);
+    return deleted;
+  }
+
   clear(): number {
     const deleted = this.events.size + this.health.size + this.failures.size;
     this.events.clear();

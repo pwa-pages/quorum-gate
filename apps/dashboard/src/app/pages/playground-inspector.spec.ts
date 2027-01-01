@@ -126,6 +126,31 @@ describe('playground run analysis', () => {
     expect(element.querySelector('.response-body')?.textContent).not.toContain(BIG);
   });
 
+  it('explains bounded count selection and its diagnostics', () => {
+    const result = execution();
+    result.selectedProviders.push({ id: 'c', name: 'Node c' });
+    result.selectedProviderCount = 3;
+    result.consensusEvaluations = {
+      status: 'evaluated', strategy: 'ergo-transaction-count-selection', agreement: 'support',
+      decisions: [{
+        quorum: 2, state: 'accepted', endpointId: 'b', validResponses: 3,
+        groups: [{ endpointIds: ['a', 'b', 'c'] }], supportingEndpoints: ['a', 'b'], disagreeingEndpoints: [],
+        diagnostics: {
+          reportedTotals: { a: '2863', b: '2872', c: '99999' }, referenceTotal: '2872',
+          countTolerance: '100', maximumAcceptableTotal: '2972', selectedTotal: '2872',
+          excludedEndpoints: ['c'],
+        },
+      }],
+    };
+    const { element, show } = inspect({ testCase, result });
+    show('consensus');
+    expect(element.textContent).toContain('bounded count selection');
+    expect(element.textContent).toContain('not independently verified');
+    expect(element.textContent).toContain('2972');
+    expect(element.textContent).toContain('Node a: 2863');
+    expect(element.textContent).toContain('Excluded providers: Node c');
+  });
+
   it('navigates from a truncated difference list to the provider response', () => {
     const { fixture, component, element, show } = inspect({ testCase, result: execution() });
     show('differences');

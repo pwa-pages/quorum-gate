@@ -6,7 +6,7 @@ import {
   bscPlaygroundTestCases,
   discoverRecentBscLogs,
 } from '@quorum-gate/blockchain-bsc';
-import { ERGO_API_OPERATIONS, ergoConsensusStrategy } from '@quorum-gate/blockchain-ergo';
+import { ERGO_API_OPERATIONS, ergoConsensusStrategy, normalizeErgoTransactionTotal } from '@quorum-gate/blockchain-ergo';
 import {
   JsonRpcError,
   type JsonRpcRequest,
@@ -1117,11 +1117,11 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                 }
               }),
             );
-            const strategy = ergoConsensusStrategy(operation);
-            if (operation.consensusStrategy) {
+            const strategy = ergoConsensusStrategy(operation, prepared.query);
+            if (operation.consensusStrategy || strategy.id === 'ergo-transaction-count-selection') {
               const candidates = providerOutcomes.filter((outcome) => outcome.status === 'valid');
               for (const outcome of candidates) {
-                if (outcome.httpStatus === undefined || outcome.httpStatus < 200 || outcome.httpStatus >= 300) {
+                if (operation.consensusStrategy && (outcome.httpStatus === undefined || outcome.httpStatus < 200 || outcome.httpStatus >= 300)) {
                   outcome.status = 'invalid';
                   outcome.error = 'Unsuccessful HTTP response';
                 }
@@ -1141,7 +1141,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                 for (const outcome of responseCandidates) {
                   if (invalidIds.includes(outcome.endpoint.id)) {
                     outcome.status = 'invalid';
-                    outcome.error = 'Invalid or missing fullHeight';
+                    outcome.error = operation.consensusStrategy ? 'Invalid or missing fullHeight' : 'Invalid transaction count response';
                   }
                 }
               }
@@ -1181,10 +1181,15 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                 values: statusValues,
               });
             }
+            const isPage = strategy.id === 'ergo-transaction-page';
+            const isTotalDifference = (path: string) => path === '$["total"]' || path.startsWith('$["total"][');
             const normalizedDifferences = {
-              differences: [...rawDifferences.differences],
+              differences: rawDifferences.differences.filter((difference) => !isPage || !isTotalDifference(difference.path)),
               truncated: rawDifferences.truncated,
             };
+            const resolvedDifferences = isPage
+              ? rawDifferences.differences.filter((difference) => isTotalDifference(difference.path))
+              : [];
             const responses = valid.map((outcome) => ({
               endpointId: outcome.endpoint.id,
               original: outcome.body!,
@@ -1208,7 +1213,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               decisions.push({
                 quorum,
                 ...decision,
-                ...(operation.consensusStrategy ? {
+                ...(operation.consensusStrategy || strategy.id === 'ergo-transaction-count-selection' ? {
                   diagnostics: {
                     ...decision.diagnostics,
                     invalidEndpoints: providerOutcomes.filter((outcome) => outcome.status === 'invalid')
@@ -1218,6 +1223,13 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               });
             }
             const executedQuery = prepared.query.toString();
+            const comparisonStatus = new Set(valid.map((outcome) => outcome.normalized)).size === 1
+              ? 'identical'
+              : 'json-differences';
+            const normalizedStatus = isPage && comparisonStatus === 'json-differences' &&
+              normalizedDifferences.differences.length === 0 && !normalizedDifferences.truncated
+              ? 'identical-after-normalization'
+              : comparisonStatus;
             results.push({
               executionId,
               testCaseId,
@@ -1230,9 +1242,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                   ? 'no-successful-responses'
                   : valid.length === 1
                     ? 'insufficient-responses'
-                    : new Set(valid.map((outcome) => outcome.normalized)).size === 1
-                      ? 'identical'
-                      : 'json-differences',
+                    : normalizedStatus,
               selectedProviders: providers.map(({ id, name }) => ({
                 id,
                 name,
@@ -1248,7 +1258,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                 else if (outcome.status === 'timed-out') {status = 'timeout';}
                 else if (outcome.status === 'cancelled') {status = 'cancelled';}
                 else if (outcome.status === 'invalid') {
-                  status = outcome.error === 'Invalid or missing fullHeight' ? 'invalid-response' : 'http-error';
+                  status = outcome.error === 'Invalid or missing fullHeight' || outcome.error === 'Invalid transaction count response' ? 'invalid-response' : 'http-error';
                 }
                 return {
                   providerId: outcome.endpoint.id,
@@ -1259,7 +1269,9 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                   durationMs: outcome.latencyMs,
                   responseSize: Buffer.byteLength(outcome.body ?? outcome.rawBody ?? ''),
                   rawResponse: outcome.body ?? outcome.rawBody ?? '',
-                  normalizedResponse: outcome.normalized,
+                  normalizedResponse: isPage && outcome.body !== undefined && outcome.normalized !== undefined
+                    ? normalizeErgoTransactionTotal(outcome.body, outcome.normalized)
+                    : outcome.normalized,
                   transportError: outcome.error,
                   incomplete: false,
                 };
@@ -1267,10 +1279,10 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
               normalizationRules: [],
               rawDifferences,
               normalizedDifferences,
-              resolvedDifferences: [],
+              resolvedDifferences,
               consensusEvaluations: {
                 status: 'evaluated',
-                strategy: operation.consensusStrategy ? strategy.id : 'rest-structural-quorum',
+                strategy: strategy.id === 'strict-equality' ? 'rest-structural-quorum' : strategy.id,
                 agreement: strategy.agreement,
                 decisions,
               },

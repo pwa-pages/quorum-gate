@@ -10,7 +10,7 @@
   },
   "maxRequestBytes": 1048576,
   "maxResponseBytes": 33554432,
-  "maxConcurrentUpstreamRequests": 32,
+  "maxConcurrentUpstreamRequests": 128,
   "monitoringQueueSize": 1000,
   "developerMode": true
 }

@@ -33,6 +33,7 @@ export interface ManagementRouteContext {
   monitoringStore: MonitoringStoreApi;
   monitoringQueries?: MonitoringQueries;
   clearMonitoring: () => number;
+  clearHistory: (listenerId: string) => void;
   metrics: () => Record<string, unknown>;
 }
 
@@ -60,6 +61,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
     monitoringStore,
     monitoringQueries,
     clearMonitoring,
+    clearHistory,
     metrics,
   } = ctx;
   const saveListenerSet = (
@@ -241,6 +243,7 @@ export function registerManagementRoutes(ctx: ManagementRouteContext): void {
     monitoringStore,
     monitoringQueries,
     clearMonitoring,
+    clearHistory,
     metrics,
   });
 

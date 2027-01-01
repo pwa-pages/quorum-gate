@@ -489,6 +489,25 @@ describe('monitoring API integration', () => {
         ).json(),
       ).toEqual([{ id: 1, timestamp: expect.any(String) }]);
 
+      expect((await app.inject({
+        method: 'DELETE',
+        url: '/api/listeners/missing/history',
+        headers,
+      })).statusCode).toBe(404);
+      expect((await app.inject({
+        method: 'DELETE',
+        url: '/api/listeners/listener/history',
+      })).statusCode).toBe(401);
+      const clearHistory = await app.inject({
+        method: 'DELETE',
+        url: '/api/listeners/listener/history',
+        headers,
+      });
+      expect(clearHistory.statusCode).toBe(204);
+      expect(monitoringStore.history('listener')).toEqual([]);
+      expect(monitoringStore.listFailureDiagnostics('listener')).toEqual([]);
+      expect(monitoringStore.providerHealth('listener')).toHaveLength(1);
+
       const clear = await app.inject({
         method: 'DELETE',
         url: '/api/monitoring',

@@ -241,6 +241,13 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
     monitoringQueries,
     clearMonitoring: () =>
       monitoringPersistence?.clear() ?? monitoringStore.clear(),
+    clearHistory: (listenerId) => {
+      if (monitoringPersistence) {
+        monitoringPersistence.clearHistory(listenerId);
+      } else {
+        monitoringStore.clearHistory(listenerId);
+      }
+    },
     metrics,
   });
   registerRpcRoute({

@@ -102,6 +102,9 @@
               <p class="muted">No comparable responses.</p>
             }
             @if (consensus.diagnostics; as diagnostics) {
+              @if (consensus.strategy === 'ergo-transaction-count-selection') {
+                <p class="muted">Count selection is bounded by the quorum reference; the selected total is not independently verified.</p>
+              }
               <details><summary>Strategy diagnostics</summary>
                 <app-playground-json-viewer [text]="json(diagnostics)" />
               </details>
@@ -113,7 +116,7 @@
           @if (evaluation_?.status === 'evaluated') {
             <dl class="facts-grid">
               <dt>Decision</dt><dd><strong class="result-status consensus-status" [attr.data-status]="evaluation_.state">{{ evaluation_.state }}</strong></dd>
-              <dt>Strategy</dt><dd>{{ evaluation_.strategy }} · {{ evaluation_.agreement === 'exact' ? 'structural agreement of complete responses' : 'specialized selection; complete responses are not verified' }}</dd>
+              <dt>Strategy</dt><dd>{{ evaluation_.strategy }} · {{ evaluation_.strategy === 'ergo-transaction-page' ? 'structural agreement except top-level total' : evaluation_.strategy === 'ergo-transaction-count-selection' ? 'bounded count selection' : evaluation_.agreement === 'exact' ? 'structural agreement of complete responses' : 'specialized selection; complete responses are not verified' }}</dd>
               <dt>Required quorum</dt><dd>{{ evaluation_.quorum }} of {{ result_.selectedProviderCount }}</dd>
               <dt>Valid responses</dt><dd>{{ evaluation_.validResponses }}</dd>
               @if (evaluation_.state === 'accepted' && evaluation_.endpointId) {
@@ -148,6 +151,19 @@
                     }
                   </tbody>
                 </table>
+              } @else if (diagnostics['reportedTotals']) {
+                <p class="muted">Count selection uses a quorum reference and tolerance; the selected total is not independently verified.</p>
+                <p class="facts">
+                  <span>Reference total <strong>{{ diagnostics['referenceTotal'] ?? '—' }}</strong></span>
+                  <span>Tolerance <strong>{{ diagnostics['countTolerance'] ?? '—' }}</strong></span>
+                  <span>Maximum acceptable <strong>{{ diagnostics['maximumAcceptableTotal'] ?? '—' }}</strong></span>
+                  <span>Selected total <strong>{{ diagnostics['selectedTotal'] ?? '—' }}</strong></span>
+                </p>
+                <p>Reported totals:</p>
+                <ul>@for (entry of entries(diagnostics['reportedTotals']); track entry[0]) {
+                  <li>{{ name(entry[0]) }}: {{ entry[1] }}</li>
+                }</ul>
+                <p>Excluded providers: {{ diagnosticNames(diagnostics['excludedEndpoints']) || 'None' }}</p>
               } @else {
                 <p class="muted">Specialized strategy; support does not imply identical responses.</p>
                 <p>Supporting providers: {{ names(evaluation_.supportingEndpoints) || 'None' }}</p>

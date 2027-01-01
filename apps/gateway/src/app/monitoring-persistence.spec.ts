@@ -414,6 +414,77 @@ describe('periodic monitoring persistence', () => {
     }
   });
 
+  it('clears one listener history and diagnostics across pending data and restarts', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, DEFAULT_CONFIG, logger);
+    try {
+      store.record(event({ outcome: 'failed', diagnostics: { endpoints: [] } }));
+      store.record(event({ listenerId: 'other' }));
+      expect(persistence.flush()).toBe(true);
+      store.record(event({ outcome: 'failed', diagnostics: { endpoints: [] } }));
+      store.record(event({ listenerId: 'other' }));
+      persistence.clearHistory('listener');
+      expect(store.history('listener')).toEqual([]);
+      expect(store.failureDiagnostics('listener')).toEqual([]);
+      expect(store.providerHealth('listener')).toHaveLength(1);
+      expect(store.history('other')).toHaveLength(2);
+      expect(count(db, 'monitoring_event_snapshots')).toBe(2);
+      expect(count(db, 'monitoring_failure_diagnostics')).toBe(0);
+      expect(count(db, 'performance_hourly')).toBeGreaterThan(0);
+      persistence.close();
+      const restored = new InMemoryMonitoringStore();
+      const next = new MonitoringPersistence(db, restored, DEFAULT_CONFIG, logger);
+      expect(restored.history('listener')).toEqual([]);
+      expect(restored.history('other')).toHaveLength(2);
+      expect(restored.providerHealth('listener')).toHaveLength(1);
+      next.close();
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
+  it('retains listener history if a scoped clear fails', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, DEFAULT_CONFIG, logger);
+    try {
+      store.record(event());
+      expect(persistence.flush()).toBe(true);
+      db.exec(`CREATE TRIGGER fail_history_clear BEFORE DELETE ON monitoring_failure_diagnostics
+        BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+      // The trigger needs a diagnostic row to fire.
+      db.prepare(`INSERT INTO monitoring_failure_diagnostics VALUES (1, 'listener', ?, '{}')`)
+        .run(new Date().toISOString());
+      expect(() => persistence.clearHistory('listener')).toThrow('injected failure');
+      expect(store.history('listener')).toHaveLength(1);
+      expect(count(db, 'monitoring_event_snapshots')).toBe(1);
+      db.exec('DROP TRIGGER fail_history_clear');
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
+  it('retains pending history if flushing before a scoped clear fails', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, DEFAULT_CONFIG, logger);
+    try {
+      store.record(event());
+      db.exec(`CREATE TRIGGER fail_history_flush BEFORE INSERT ON monitoring_event_snapshots
+        BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+      expect(() => persistence.clearHistory('listener')).toThrow('could not be persisted');
+      expect(store.history('listener')).toHaveLength(1);
+      expect(persistence.metrics().pending).toBe(1);
+      db.exec('DROP TRIGGER fail_history_flush');
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
   it('clears committed and pending state atomically and does not resurrect it', () => {
     const db = new DatabaseSync(':memory:');
     const store = new InMemoryMonitoringStore();
@@ -510,6 +581,22 @@ describe('periodic monitoring persistence', () => {
         expect(restoredPerformance.json().overview.requestDuration.count).toBe(
           1,
         );
+        const historyClear = await restarted.inject({
+          method: 'DELETE',
+          url: '/api/listeners/listener/history',
+          headers,
+        });
+        expect(historyClear.statusCode).toBe(204);
+        const clearedHistory = await restarted.inject({
+          url: '/api/listeners/listener/history',
+          headers,
+        });
+        expect(clearedHistory.json().records).toEqual([]);
+        const retainedPerformance = await restarted.inject({
+          url: '/api/listeners/listener/performance?granularity=hourly',
+          headers,
+        });
+        expect(retainedPerformance.json().overview.requestDuration.count).toBe(1);
         await restarted.inject({
           method: 'POST',
           url: '/rpc/listener',

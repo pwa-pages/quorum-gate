@@ -16,6 +16,7 @@ interface MonitoringRouteDependencies {
   monitoringStore: MonitoringStoreApi;
   monitoringQueries?: MonitoringQueries;
   clearMonitoring: () => number;
+  clearHistory: (listenerId: string) => void;
   metrics: () => Record<string, unknown>;
 }
 
@@ -28,6 +29,17 @@ export function registerMonitoringRoutes(
     const deleted = ctx.clearMonitoring();
     return { deleted };
   });
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/listeners/:id/history',
+    async (request, reply) => {
+      if (!listeners.has(request.params.id)) {
+        return reply.code(404).send({ error: 'Listener not found' });
+      }
+      ctx.clearHistory(request.params.id);
+      return reply.code(204).send();
+    },
+  );
 
   app.get<{
     Params: { id: string };

@@ -250,6 +250,24 @@ export class MonitoringPersistence {
     }
   }
 
+  clearHistory(listenerId: string): void {
+    if (this.pending.length && !this.flush()) {
+      throw new Error('Cannot clear history because monitoring data could not be persisted');
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM monitoring_event_snapshots WHERE listener_id = ?').run(listenerId);
+      this.db.prepare('DELETE FROM monitoring_failure_diagnostics WHERE listener_id = ?').run(listenerId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.store.clearHistory(listenerId);
+    this.revision++;
+    this.storageBytes = null;
+  }
+
   clear(): number {
     this.db.exec('BEGIN IMMEDIATE');
     let deleted = 0;

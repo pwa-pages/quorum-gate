@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
-import { catchError, map, of, startWith, Subscription, switchMap } from 'rxjs';
+import { catchError, firstValueFrom, map, of, startWith, Subscription, switchMap } from 'rxjs';
 import { LucideArrowLeft } from '@lucide/angular';
 import type {
   ListenerStatistics,
@@ -60,6 +60,8 @@ export class History extends PageState {
   protected readonly untilFilter = signal('');
   protected readonly historyLoading = signal(false);
   protected readonly historyError = signal('');
+  protected readonly clearingHistory = signal(false);
+  protected readonly clearHistoryError = signal('');
   protected readonly nextCursor = signal<number | null>(null);
   protected readonly newRecords = signal(false);
   protected readonly statistics = signal<ListenerStatistics | null>(null);
@@ -151,6 +153,8 @@ export class History extends PageState {
         this.historyListenerId = '';
         this.historyLoading.set(false);
         this.historyError.set('');
+        this.clearingHistory.set(false);
+        this.clearHistoryError.set('');
         this.nextCursor.set(null);
         this.newRecords.set(false);
         this.browsingHistory = false;
@@ -161,6 +165,34 @@ export class History extends PageState {
         this.diagnostics.set(null);
       },
     );
+  }
+
+  protected async clearHistory(): Promise<void> {
+    const listener = this.selectedListener();
+    if (
+      !listener ||
+      this.clearingHistory() ||
+      !confirm(`Clear all request history and diagnostics for “${listener.name}”, regardless of filters?`)
+    ) {
+      return;
+    }
+    const context = this.currentContext();
+    this.clearingHistory.set(true);
+    this.clearHistoryError.set('');
+    try {
+      await firstValueFrom(this.api.clearHistory(listener.id));
+      if (this.isCurrent(context)) {
+        this.refresh();
+      }
+    } catch (error) {
+      if (this.isCurrent(context)) {
+        this.clearHistoryError.set(errorMessage(error));
+      }
+    } finally {
+      if (this.isCurrent(context)) {
+        this.clearingHistory.set(false);
+      }
+    }
   }
 
   protected resetHistory(): void {
@@ -402,6 +434,11 @@ export class History extends PageState {
     };
     return labels[status] ?? status;
   }
+  protected diagnosticEntries(value: unknown): Array<[string, string]> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+      : [];
+  }
   protected endpointOutcome(
     outcome: NonNullable<VerificationRecord['details']>['outcomes'][number],
     record: VerificationRecord,
@@ -417,6 +454,12 @@ export class History extends PageState {
       }
       if (outcome.status === 'unresolved') {
         label = record.success ? 'Below acceptable height' : 'Valid height; no quorum';
+      }
+    }
+    if (record.details?.consensus?.strategy === 'ergo-transaction-count-selection') {
+      if (outcome.status === 'matching') {label = 'Eligible for count selection';}
+      if (outcome.status === 'unresolved') {
+        label = record.success ? 'Outside count tolerance' : 'Valid count; no quorum';
       }
     }
     if (neverDispatched && outcome.status !== 'cancelled') {

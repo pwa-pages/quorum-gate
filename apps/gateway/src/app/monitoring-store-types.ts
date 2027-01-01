@@ -83,6 +83,7 @@ export interface MonitoringStoreApi extends MonitoringSink {
     granularity?: 'recent' | 'hourly' | 'daily',
     runtime?: Record<string, unknown>,
   ): PerformanceAggregate;
+  clearHistory(listenerId: string): number;
   clear(): number;
   metrics(): { records: number; dropped: number };
 }
