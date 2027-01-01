@@ -58,6 +58,9 @@ export function recordPerformanceSamples(
       }
       request.samples.push(input);
       for (const provider of input.providerTimings) {
+        if (provider.outcome === 'not-dispatched') {
+          continue;
+        }
         const providerKey = JSON.stringify([
           granularity,
           ...dimensions,

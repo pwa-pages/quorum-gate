@@ -70,10 +70,10 @@
         </label>
         <label class="checkbox-label">
           <input name="diagnosticResponses" type="checkbox" formControlName="diagnosticResponses" />
-          Save response diagnostics for this listener
+          Save request and response diagnostics for this listener
         </label>
       </div>
-      <p class="hint">Stores upstream JSON responses for successful and failed verifications. Responses may contain sensitive data.</p>
+      <p class="hint">Stores JSON requests and responses for successful and failed requests. Payloads may contain sensitive data and are subject to security and storage limits.</p>
       <p class="hint">
         For an enabled listener, quorum must be greater than half of all enabled
         endpoints and no greater than their total.

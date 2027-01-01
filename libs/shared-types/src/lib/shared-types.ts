@@ -103,6 +103,10 @@ export interface VerificationDetails {
     endpointId: string;
     endpointName?: string;
     upstreamUrls?: string[];
+    contacted?: boolean;
+    error?: string;
+    httpStatus?: number;
+    failureKind?: 'queue-full' | 'dns' | 'connection';
     status:
       | 'matching'
       | 'disagreeing'
@@ -147,6 +151,14 @@ export interface VerificationDiagnostics {
   omitted?: string;
 }
 
+/** A provider body seen by a Playground production test. */
+export interface ProductionProviderResponse {
+  endpointId: string;
+  body?: string;
+  size?: number;
+  omitted?: 'size-limit' | 'credentials';
+}
+
 export interface ProductionTestAnalysis {
   groups: VerificationDetails['groups'];
   consensus?: VerificationDetails['consensus'];
@@ -172,7 +184,7 @@ export interface ProviderPerformanceTiming {
   validationDurationMs: number | null;
   normalizationDurationMs: number | null;
   totalDurationMs: number;
-  outcome: 'success' | 'failure' | 'timeout' | 'cancellation';
+  outcome: 'success' | 'failure' | 'timeout' | 'cancellation' | 'not-dispatched';
   completed: boolean;
 }
 

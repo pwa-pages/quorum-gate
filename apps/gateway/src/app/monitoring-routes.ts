@@ -226,9 +226,11 @@ export function registerMonitoringRoutes(
       if (ctx.monitoringQueries) {
         return ctx.monitoringQueries.listDiagnostics(request.params.id, before);
       }
-      return monitoringStore
-        .listFailureDiagnostics(request.params.id, before)
-        .map(({ recordId, timestamp }) => ({ id: recordId, timestamp }));
+      return monitoringStore.history(request.params.id)
+        .filter((record) => record.id < before &&
+          monitoringStore.diagnostics(request.params.id, record.id).status === 'available')
+        .slice(0, 100)
+        .map(({ id, timestamp }) => ({ id, timestamp }));
     },
   );
 }

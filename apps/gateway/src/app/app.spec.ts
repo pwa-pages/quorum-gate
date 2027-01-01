@@ -112,6 +112,7 @@ describe('QuorumGate gateway', () => {
     const testResult = result.json().results[0];
     expect(testResult.status).toBe('json-differences');
     expect(testResult.resolvedDifferences).toEqual([]);
+    expect(testResult.executedPath).toBe('/blocks/chainSlice');
     expect(testResult.consensusEvaluations).toMatchObject({
       agreement: 'exact',
       decisions: [
@@ -321,7 +322,75 @@ describe('QuorumGate gateway', () => {
     expect((await app.inject({ url: '/rest/ergo-timeout/info' })).statusCode).toBe(502);
   });
 
-  it('cancels the upstream info request when the client disconnects', async () => {
+  it('reports bounded REST queue saturation and recovers after the burst', async () => {
+      await app.close();
+      const monitoringStore = new InMemoryMonitoringStore();
+      app = createApp({
+        repository, monitoringStore,
+        config: {
+          logLevel: 'silent', maxConcurrentUpstreamRequests: 1,
+          managementApi: { bearerToken: 'test-secret-token-12345678901234567890', allowPrivateUpstreams: true },
+        },
+      });
+      let release!: () => void;
+      let started!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const arrived = new Promise<void>((resolve) => { started = resolve; });
+      const server = createServer(async (_request, response) => {
+        started();
+        await gate;
+        response.end('{"value":1}');
+      });
+      upstreams.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') {throw new Error('Expected TCP address');}
+      const url = `http://127.0.0.1:${address.port}`;
+      const saved = await app.inject({
+        method: 'POST', url: '/api/listeners', headers: managementHeaders,
+        payload: {
+        ...activeListener('ergo-burst', ['a', 'b', 'c'].map((id) => ({
+          ...endpoint(id, `${url}/${id}`), transactionSubmissionEnabled: true,
+        }))),
+        blockchain: 'ergo', quorum: 2, timeoutMs: 5000,
+        },
+      });
+      if (saved.statusCode !== 200) {throw new Error(saved.body);}
+      const call = () => app.inject({ url: '/rest/ergo-burst/blocks/chainSlice?fromHeight=1&toHeight=2' });
+      const first = call().then((response) => response);
+      await arrived;
+      const second = call().then((response) => response);
+      try {
+        let queued = 0;
+        for (let attempt = 0; attempt < 100 && queued < 4; attempt++) {
+          const metrics = await app.inject({ url: '/api/metrics', headers: managementHeaders });
+          queued = metrics.json().upstream.queued;
+          if (queued < 4) {await new Promise<void>((resolve) => setImmediate(resolve));}
+        }
+        expect(queued).toBe(4);
+        const overloaded = await call();
+        expect(overloaded.statusCode).toBe(502);
+        const record = monitoringStore.history('ergo-burst')[0];
+        expect(record.details?.outcomes).toEqual(expect.arrayContaining([
+          expect.objectContaining({ status: 'not-dispatched', failureKind: 'queue-full', contacted: false }),
+        ]));
+        expect(record.details?.outcomes).toHaveLength(3);
+        expect(record.details?.outcomes.every((outcome) => outcome.failureKind === 'queue-full')).toBe(true);
+        expect(monitoringStore.providerHealth('ergo-burst')).toEqual([]);
+      } finally {
+        release();
+      }
+      expect((await first).statusCode).toBe(200);
+      expect((await second).statusCode).toBe(200);
+      expect((await call()).statusCode).toBe(200);
+      const metrics = await app.inject({ url: '/api/metrics', headers: managementHeaders });
+      expect(metrics.json().upstream).toMatchObject({ active: 0, queued: 0 });
+  });
+
+  it.each([
+    ['info', '/info'],
+    ['structural read', '/blocks/chainSlice?fromHeight=1&toHeight=2'],
+  ])('cancels the upstream %s request when the client disconnects', async (_name, path) => {
     let started!: () => void;
     let closed!: () => void;
     const upstreamStarted = new Promise<void>((resolve) => { started = resolve; });
@@ -341,7 +410,7 @@ describe('QuorumGate gateway', () => {
       blockchain: 'ergo', quorum: 1,
     } as RpcListener);
     const gatewayUrl = await app.listen({ port: 0, host: '127.0.0.1' });
-    const request = httpRequest(`${gatewayUrl}/rest/ergo-cancel/info`);
+    const request = httpRequest(`${gatewayUrl}/rest/ergo-cancel${path}`);
     request.on('error', () => undefined);
     request.end();
     await upstreamStarted;
@@ -1556,6 +1625,8 @@ describe('QuorumGate gateway', () => {
       { testCaseId: 'invalid', status: 'failed', transportError: 'Invalid Ergo REST path, query, or request body' },
     ]);
     const results = response.json().results;
+    expect(results[0].providerResponses).toContainEqual({ endpointId: '0', size: 14, body: '[{"height":7}]' });
+    expect(results[0].executedPath).toMatch(/^\/rest\/[^/]+\/blocks\/chainSlice\?fromHeight=7&toHeight=8$/);
     expect(results[0].analysis).toMatchObject({
       groups: expect.arrayContaining([
         expect.objectContaining({ endpointIds: expect.arrayContaining(['0', '1']), count: 2 }),
@@ -2231,6 +2302,76 @@ describe('QuorumGate gateway', () => {
     const failure = await rpc('strict');
     expect(failure.json().error.code).toBe(-32001);
     expect(failure.json().error.data.agreeing).toBe(1);
+  });
+
+  it('captures request and response diagnostics for successful RPC and REST requests', async () => {
+    let fail = false;
+    const url = await startUpstream((request) => ({
+      status: fail ? 503 : 200,
+      body: request && typeof request === 'object' && 'jsonrpc' in request
+        ? '{"jsonrpc":"2.0","id":11,"result":"ok"}'
+        : '{"result":"ok"}',
+    }));
+    await saveListener({
+      ...activeListener('diagnostic-rpc', [endpoint('node', url)]),
+      diagnosticResponses: true,
+    });
+    const body = '{"jsonrpc":"2.0","method":"eth_chainId","id":11}';
+    const response = await app.inject({
+      method: 'POST', url: '/rpc/diagnostic-rpc',
+      headers: { 'content-type': 'application/json' }, payload: body,
+    });
+    expect(response.statusCode).toBe(200);
+    const history = await app.inject({ url: '/api/listeners/diagnostic-rpc/history', headers: managementHeaders });
+    const record = history.json().records[0];
+    const diagnostic = await app.inject({
+      url: `/api/listeners/diagnostic-rpc/history/${record.id}/diagnostics`, headers: managementHeaders,
+    });
+    expect(diagnostic.json()).toMatchObject({
+      status: 'available',
+      diagnostics: {
+        incomingRequest: body,
+        outgoingResponse: response.body,
+        endpoints: [{ original: response.body }],
+      },
+    });
+    const list = await app.inject({ url: '/api/listeners/diagnostic-rpc/diagnostics', headers: managementHeaders });
+    expect(list.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: record.id })]));
+
+    await saveListener({
+      ...activeListener('diagnostic-rest', [{ ...endpoint('node', url), transactionSubmissionEnabled: true } as UpstreamEndpoint]),
+      blockchain: 'ergo', quorum: 1, diagnosticResponses: true,
+    });
+    const rest = await app.inject({ url: '/rest/diagnostic-rest/blocks/chainSlice' });
+    expect(rest.statusCode).toBe(200);
+    const transaction = '{"id":"signed","inputs":[],"dataInputs":[]}';
+    const forwarded = await app.inject({
+      method: 'POST', url: '/rest/diagnostic-rest/transactions',
+      headers: { 'content-type': 'application/json' }, payload: transaction,
+    });
+    expect(forwarded.statusCode).toBe(200);
+    const restHistory = await app.inject({ url: '/api/listeners/diagnostic-rest/history', headers: managementHeaders });
+    const records = restHistory.json().records;
+    for (const [index, incoming, outgoing] of [[0, transaction, forwarded.body], [1, undefined, rest.body]] as const) {
+      const result = await app.inject({
+        url: `/api/listeners/diagnostic-rest/history/${records[index].id}/diagnostics`, headers: managementHeaders,
+      });
+      expect(result.json()).toMatchObject({
+        status: 'available',
+        diagnostics: { outgoingResponse: outgoing, endpoints: [{ original: outgoing }] },
+      });
+      expect(result.json().diagnostics.incomingRequest).toBe(incoming);
+    }
+    fail = true;
+    const rejected = await app.inject({ url: '/rest/diagnostic-rest/blocks/chainSlice' });
+    expect(rejected.statusCode).toBe(502);
+    const failedHistory = await app.inject({ url: '/api/listeners/diagnostic-rest/history', headers: managementHeaders });
+    const failedDiagnostic = await app.inject({
+      url: `/api/listeners/diagnostic-rest/history/${failedHistory.json().records[0].id}/diagnostics`,
+      headers: managementHeaders,
+    });
+    expect(failedDiagnostic.json().diagnostics.outgoingResponse).toBe(rejected.body);
+    expect(failedDiagnostic.json().diagnostics.endpoints[0].original).toBe('{"result":"ok"}');
   });
 
   it('handles individual and mixed batch requests over HTTP', async () => {

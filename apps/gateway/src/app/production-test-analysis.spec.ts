@@ -44,4 +44,35 @@ describe('production test analysis capture', () => {
     captureProductionTestAnalysis(firstToken, 'one', []);
     expect(first.analysis).toBe(previous);
   });
+
+  it('captures provider bodies within limits and omits those exposing credentials', async () => {
+    const capture: Parameters<typeof withProductionTestAnalysis>[0] = {
+      listenerId: 'one', responseBudget: { perResponse: 40, remaining: 50 },
+    };
+    const outcome = (id: string, body?: string) => ({
+      endpoint: {
+        id, name: id, url: 'https://node.example/v1/abcdef123456', enabled: true,
+        authentication: { type: 'bearer' as const, token: 'topsecret' },
+      },
+      status: 'valid' as const, contacted: true, ...(body === undefined ? {} : { body }),
+    });
+    await withProductionTestAnalysis(capture, async (token) => {
+      captureProductionTestAnalysis(token, 'one', [
+        outcome('plain', '{"api":"v1","height":7}'),
+        outcome('token', '{"echo":"topsecret"}'),
+        outcome('key', 'denied for abcdef123456'),
+        outcome('large', 'x'.repeat(41)),
+        outcome('budget', 'y'.repeat(30)),
+        outcome('none'),
+      ]);
+    });
+    expect(capture.responses).toEqual([
+      { endpointId: 'plain', size: 23, body: '{"api":"v1","height":7}' },
+      { endpointId: 'token', size: 20, omitted: 'credentials' },
+      { endpointId: 'key', size: 23, omitted: 'credentials' },
+      { endpointId: 'large', size: 41, omitted: 'size-limit' },
+      { endpointId: 'budget', size: 30, omitted: 'size-limit' },
+      { endpointId: 'none' },
+    ]);
+  });
 });

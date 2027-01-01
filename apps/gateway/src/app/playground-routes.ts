@@ -22,7 +22,6 @@ import { UpstreamSemaphore } from './upstream-semaphore';
 import type { ProviderOutcome } from './diagnostics';
 import { evaluatePlaygroundConsensus } from './playground-consensus';
 import { PRODUCTION_ANALYSIS_HEADER, withProductionTestAnalysis } from './production-test-analysis';
-import type { ProductionTestAnalysis } from '@quorum-gate/shared-types';
 import { compareJsonDocuments } from './playground-comparison';
 import { prepareErgoRestRequest } from './ergo-rest-routes';
 import { serializePlaygroundTransaction } from './ergo-playground-transaction';
@@ -769,6 +768,10 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
     const results: Array<Record<string, unknown>> = [];
     activeProductionExecutions.set(executionId, { controller, results });
     const group = Symbol(`production-test-${executionId}`);
+    const responseBudget = {
+      perResponse: config.playgroundMaxResponseBytes,
+      remaining: config.playgroundMaxRetainedBytes,
+    };
 
     try {
       for (const testCaseValue of testCases) {
@@ -833,8 +836,9 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
             };
           }
 
-          const capture: { listenerId: string; analysis?: ProductionTestAnalysis } = {
+          const capture: Parameters<typeof withProductionTestAnalysis>[0] = {
             listenerId: listener.id,
+            responseBudget,
           };
           const response = await playgroundSemaphore.run(
             () => withProductionTestAnalysis(capture, (token) =>
@@ -880,6 +884,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
             executionId,
             testCaseId,
             request: requestValue,
+            executedPath: injectOptions.url,
             listener: {
               id: listener.id,
               slug: listener.slug,
@@ -893,6 +898,7 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
             executionTimestamp,
             status: controller.signal.aborted ? 'cancelled' : outcome,
             ...(capture.analysis ? { analysis: capture.analysis } : {}),
+            ...(capture.responses ? { providerResponses: capture.responses } : {}),
             httpStatus: response.statusCode,
             durationMs,
             responseSize: Buffer.byteLength(rawResponse),
@@ -1211,10 +1217,12 @@ export function registerPlaygroundRoutes(ctx: PlaygroundRouteContext): void {
                 } : {}),
               });
             }
+            const executedQuery = prepared.query.toString();
             results.push({
               executionId,
               testCaseId,
               request: requestValue,
+              executedPath: `${prepared.path}${executedQuery ? `?${executedQuery}` : ''}`,
               executionTimestamp,
               status: controller.signal.aborted
                 ? 'cancelled'

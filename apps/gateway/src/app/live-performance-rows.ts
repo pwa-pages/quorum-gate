@@ -39,11 +39,10 @@ export function livePerformanceRows(
     ) {
       continue;
     }
-    const matchingProviders = filter.providerId
-      ? sample.providerTimings.filter(
-          (provider) => provider.endpointId === filter.providerId,
-        )
-      : sample.providerTimings;
+    const matchingProviders = sample.providerTimings.filter(
+      (provider) => provider.outcome !== 'not-dispatched' &&
+        (!filter.providerId || provider.endpointId === filter.providerId),
+    );
     if (filter.providerId && matchingProviders.length === 0) {
       continue;
     }

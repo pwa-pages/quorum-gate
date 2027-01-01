@@ -28,16 +28,75 @@
   margin-top: 12px;
 }
 
+.detail-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.detail-heading h3,
+.detail-section h4,
+.response-diagnostics h4 {
+  margin: 0;
+}
+
+.detail-meta {
+  margin: 6px 0 16px;
+  color: $muted;
+}
+
+.failure-summary {
+  padding: 10px 12px;
+  border-left: 3px solid $danger;
+  background: #fcf5f5;
+}
+
+.failure-summary p {
+  margin: 4px 0 0;
+}
+
+.detail-section,
 .response-diagnostics {
-  margin-top: 24px;
-  padding-top: 4px;
+  margin-top: 20px;
+  padding-top: 16px;
   border-top: 1px solid $border;
+}
+
+.detail-section p {
+  margin: 8px 0;
+}
+
+.detail-section .table-wrap {
+  margin-top: 8px;
+}
+
+.provider-table {
+  min-width: 700px;
+}
+
+.difference-table {
+  min-width: 560px;
+}
+
+.difference-table code,
+.provider-table td:last-child {
+  overflow-wrap: anywhere;
 }
 
 .diagnostic-disclosure {
   min-width: 0;
   border: 1px solid $border;
   background: $surface;
+}
+
+.response-diagnostics > .diagnostic-disclosure:first-of-type {
+  margin-top: 10px;
+}
+
+.diagnostic-disclosure + .diagnostic-disclosure {
+  border-top: 0;
 }
 
 .diagnostic-disclosure > summary {
@@ -74,11 +133,6 @@
   outline-offset: -2px;
 }
 
-.endpoint-meta,
-.connection-details {
-  color: $muted;
-}
-
 .diagnostic-content {
   min-width: 0;
   padding: 12px;
@@ -87,9 +141,4 @@
 
 .diagnostic-content > p:first-child {
   margin-top: 0;
-}
-
-.diagnostic-content .agreed-json {
-  max-width: 100%;
-  margin-bottom: 0;
 }

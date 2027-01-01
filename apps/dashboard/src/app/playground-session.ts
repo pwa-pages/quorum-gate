@@ -96,6 +96,7 @@ export interface ProductionTestResult {
   executionId: string;
   testCaseId: string;
   request: PlaygroundTestCase['request'];
+  executedPath?: string;
   listener: {
     id: string;
     slug: string;
@@ -119,6 +120,7 @@ export interface ProductionTestResult {
   };
   transportError?: string;
   rawResponse: string;
+  providerResponses?: import('@quorum-gate/shared-types').ProductionProviderResponse[];
 }
 
 export interface ProductionSupportSummary {
@@ -148,6 +150,8 @@ export interface ExecutionResult {
   executionId: string;
   testCaseId: string;
   request: PlaygroundTestCase['request'];
+  executedPath?: string;
+  timeoutMs?: number;
   executionTimestamp?: string;
   status: string;
   error?: { code: number | null; message: string };

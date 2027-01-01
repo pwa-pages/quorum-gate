@@ -176,16 +176,17 @@ export class RpcRequestVerifier {
           decision: accepted ? 'accepted' : 'rejected',
           ...(selected ? { selectedEndpoint: selected.endpoint.id } : {}),
           ...(!accepted && decision.state === 'rejected'
-            ? { rejectionReason: decision.reason }
+            ? { rejectionReason: decision.validResponses < request.snapshot.quorum ? 'Insufficient valid responses' : decision.reason }
             : {}),
           ...(decision.diagnostics ? { diagnostics: decision.diagnostics } : {}),
         },
         outcomes: providerOutcomes.map((provider) => {
           let status: VerificationDetails['outcomes'][number]['status'];
           if (provider.status === 'valid') {
-            status = decision.supportingEndpoints.includes(provider.endpoint.id)
-              ? 'matching'
-              : 'disagreeing';
+            status = accepted ? 'matching' : 'unresolved';
+            if (decision.disagreeingEndpoints.includes(provider.endpoint.id)) {
+              status = 'disagreeing';
+            }
           } else if (provider.status === 'invalid') {
             status = 'invalid';
           } else {

@@ -76,6 +76,9 @@ export function providerTiming(
   } else if (provider.status === 'cancelled') {
     outcome = 'cancellation';
   }
+  if (!provider.contacted) {
+    outcome = 'not-dispatched';
+  }
 
   return {
     endpointId: boundedIdentity(provider.endpoint.id),
@@ -156,6 +159,10 @@ export function boundedDetails(
         ...(outcome.upstreamUrls?.length
           ? { upstreamUrls: outcome.upstreamUrls.slice(0, 4).map(boundedUrl) }
           : {}),
+        ...(outcome.contacted === undefined ? {} : { contacted: outcome.contacted }),
+        ...(outcome.error ? { error: boundedText(outcome.error) } : {}),
+        ...(outcome.httpStatus === undefined ? {} : { httpStatus: outcome.httpStatus }),
+        ...(outcome.failureKind ? { failureKind: outcome.failureKind } : {}),
         status: outcome.status,
       })),
   };

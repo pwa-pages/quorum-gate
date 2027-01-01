@@ -1,0 +1,40 @@
+<section class="playground-run">
+  @if (loadError()) {
+    <p role="alert">{{ loadError() }}</p>
+    <button type="button" class="button small secondary" (click)="load()">Retry</button>
+  }
+  @if (run(); as run) {
+    <header class="run-header">
+      <h2>{{ run.kind === 'production' ? 'Production test run' : 'Direct comparison run' }} · {{ run.listener.name }}</h2>
+      <p class="run-facts">
+        <span>Analysis of the run started <strong>{{ run.startedAt | date: 'MMM d, y, HH:mm:ss' }}</strong></span>
+        <span><strong>{{ run.items.length }} of {{ run.total }}</strong> request(s)@if (!run.complete) { · in progress or interrupted}</span>
+        <span>Providers <strong>{{ providerNames(run) }}</strong></span>
+        <span>Quorum <strong>{{ run.quorum ?? '—' }}</strong></span>
+        @if (run.referenceHeight !== null) {<span>Reference block <strong>{{ run.referenceHeight }}</strong></span>}
+        <span class="run-id">Run {{ run.id }}</span>
+        <button type="button" class="button small secondary" (click)="exportRun(run)">Export run</button>
+      </p>
+    </header>
+
+    <div class="run-layout" [class.single]="run.items.length < 2">
+      @if (run.items.length > 1) {
+        <nav class="panel run-requests" aria-label="Requests in this run">
+          @for (item of run.items; track item.testCase.id) {
+            <button type="button" [class.active]="item === selected()" [attr.aria-current]="item === selected() ? 'true' : null" (click)="selectedId.set(item.testCase.id)">
+              <strong>{{ item.testCase.method }}</strong>
+              <small>{{ item.testCase.name !== item.testCase.method ? item.testCase.name + ' · ' : '' }}{{ outcome(item) }}</small>
+            </button>
+          }
+        </nav>
+      }
+      @if (selected(); as item) {
+        <div class="panel run-detail"><app-playground-inspector [run]="run" [item]="item" /></div>
+      }
+    </div>
+  } @else if (!loading() && !loadError()) {
+    <h2>Run not found</h2>
+    <p>Run {{ runId() }} is not stored in this browser. Only the most recent runs are kept.</p>
+    @if (!embeddedSelection()) { <a routerLink="/developer/playground">Back to Playground runs</a> }
+  }
+</section>

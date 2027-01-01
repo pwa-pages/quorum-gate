@@ -122,6 +122,7 @@ function productionAnalysis(test?: ProductionTestResult) {
   return {
     status: test.status,
     request: test.request,
+    executedPath: test.executedPath,
     executionTimestamp: test.executionTimestamp,
     httpStatus: test.httpStatus,
     durationMs: test.durationMs,
@@ -293,6 +294,7 @@ export function buildAnalysisExport(
       description: testCase.description,
       rpcMethod: testCase.method,
       executedRequest: result.request,
+      executedPath: result.executedPath,
       executionTimestamp: result.executionTimestamp ?? null,
       discovery: result.discovery ?? context.discovery,
       providerCounts: {

@@ -11,7 +11,7 @@ import { createDiagnostics, type ProviderOutcome } from './diagnostics';
 import { isRecord } from './errors';
 import type { MonitoringStoreApi } from './monitoring-store';
 import type { RpcVerificationService } from './rpc-verification';
-import type { UpstreamSemaphore } from './upstream-semaphore';
+import { UpstreamQueueFullError, type UpstreamSemaphore } from './upstream-semaphore';
 import { captureProductionTestAnalysis, PRODUCTION_ANALYSIS_HEADER } from './production-test-analysis';
 import { createRestRequestMetadata } from './rest-request-metadata';
 
@@ -114,13 +114,12 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
         return reply.code(400).send({ error: 'Invalid quorum configuration' });
       }
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(new Error('Upstream request timed out')), timeoutMs);
+      const timeoutReason = new Error('Upstream request timed out');
+      const timeout = setTimeout(() => controller.abort(timeoutReason), timeoutMs);
       const cancel = () => controller.abort(new Error('Client request cancelled'));
       const close = () => { if (!reply.raw.writableEnded) {cancel();} };
-      if (operation.consensusStrategy) {
-        request.raw.once('aborted', cancel);
-        reply.raw.once('close', close);
-      }
+      request.raw.once('aborted', cancel);
+      reply.raw.once('close', close);
       const group = Symbol(`ergo-rest-${operation.operationId}`);
       const upstreamUrls = new Map<string, string[]>();
       const outcomes = await Promise.all(
@@ -159,10 +158,15 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
               startedAtMs: providerStartedAt,
             };
           } catch (error) {
+            let status: ProviderOutcome['status'] = 'unavailable';
+            if (controller.signal.aborted) {
+              status = controller.signal.reason === timeoutReason ? 'timed-out' : 'cancelled';
+            }
             return {
               endpoint,
-              status: controller.signal.aborted ? 'timed-out' : 'unavailable',
+              status,
               error: error instanceof Error ? error.message : String(error),
+              ...(error instanceof UpstreamQueueFullError ? { failureKind: 'queue-full' as const } : {}),
               contacted: false,
               startedAtMs: providerStartedAt,
               ...(queueDurationMs === undefined ? {} : { queueDurationMs }),
@@ -231,11 +235,18 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       const agreeingIds = heightDecision
         ? heightDecision.supportingEndpoints
         : decisionGroups.find((group) => group.endpointIds.length >= listener.quorum)?.endpointIds ?? [];
-      const disagreed = heightDecision ? [] : decisionGroups.flatMap((group) => group.endpointIds).filter((id) => !agreeingIds.includes(id));
+      const comparedIds = decisionGroups[0]?.endpointIds ?? [];
+      const disagreed = heightDecision ? [] : decisionGroups.flatMap((group) => group.endpointIds).filter((id) => !comparedIds.includes(id));
       const groups = decisionGroups.map((group) => ({
         endpointIds: group.endpointIds,
         count: group.endpointIds.length,
       }));
+      let rejectionReason = 'No matching provider quorum';
+      if (valid.length < listener.quorum) {
+        rejectionReason = 'Insufficient valid responses';
+      } else if (heightDecision?.state === 'rejected') {
+        rejectionReason = heightDecision.reason;
+      }
       const details = {
         restRequest: metadata.request,
         groups,
@@ -246,7 +257,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           validResponses: valid.length,
           decision: selected ? ('accepted' as const) : ('rejected' as const),
           ...(selected ? { selectedEndpoint: selected.endpoint.id } : {}),
-          ...(!selected ? { rejectionReason: heightDecision?.state === 'rejected' ? heightDecision.reason : 'No matching provider quorum' } : {}),
+          ...(!selected ? { rejectionReason } : {}),
           ...(heightDecision?.diagnostics ? { diagnostics: heightDecision.diagnostics } : {}),
         },
         outcomes: outcomes.map((outcome) => {
@@ -255,7 +266,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           if (outcome.status === 'valid') {
             if (agreeingIds.includes(outcome.endpoint.id)) {status = 'matching';}
             else if (heightDecision) {status = 'unresolved';}
-            else {status = 'disagreeing';}
+            else if (disagreed.includes(outcome.endpoint.id)) {status = 'disagreeing';}
           }
           return {
             endpointId: outcome.endpoint.id,
@@ -265,9 +276,21 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
           };
         }),
       };
+      const rejection = {
+        error: 'Quorum verification failed',
+        required: listener.quorum,
+        agreeing: agreeingIds.length,
+      };
       let diagnostics;
-      if (listener.diagnosticResponses !== false && !selected) {
-        diagnostics = createDiagnostics(outcomes, decisionGroups, [], rawBody, undefined, details.consensus);
+      if (listener.diagnosticResponses !== false) {
+        try {
+          diagnostics = createDiagnostics(
+            restDiagnosticOutcomes(outcomes), decisionGroups, [], rawBody,
+            selected ? selected.body : JSON.stringify(rejection), details.consensus,
+          );
+        } catch (error) {
+          app.log.warn({ err: error }, 'Ergo request diagnostics could not be recorded');
+        }
       }
       try {
         captureProductionTestAnalysis(request.headers[PRODUCTION_ANALYSIS_HEADER], listener.id, outcomes, details);
@@ -299,11 +322,7 @@ export function registerErgoRestRoutes(ctx: ErgoRestRouteContext): void {
       }
 
       if (!selected) {
-        return reply.header('x-quorumgate-verification', 'rejected').code(502).type('application/json').send({
-          error: 'Quorum verification failed',
-          required: listener.quorum,
-          agreeing: agreeingIds.length,
-        });
+        return reply.header('x-quorumgate-verification', 'rejected').code(502).type('application/json').send(rejection);
       }
       reply.header('x-quorumgate-verification', 'accepted');
       if (heightStrategy) {reply.header('x-quorumgate-verification-scope', 'fullHeight-selection');}
@@ -547,6 +566,23 @@ async function forwardTransaction(
   }
   const success = outcome.status === 'valid' && outcome.body !== undefined;
   const mode = 'single-provider-forwarded' as const;
+  const ambiguousResponse = {
+    error: 'Transaction submission outcome is ambiguous; check the selected node before retrying.',
+    forwarded: true,
+  };
+  const responseBody = success
+    ? outcome.body
+    : outcome.httpStatus !== undefined
+      ? (outcome.rawBody ?? '')
+      : JSON.stringify(ambiguousResponse);
+  let diagnostics;
+  if (args.listener.diagnosticResponses !== false) {
+    try {
+      diagnostics = createDiagnostics(restDiagnosticOutcomes([outcome]), [], [], args.body, responseBody);
+    } catch (error) {
+      args.logger.warn({ err: error }, 'Ergo request diagnostics could not be recorded');
+    }
+  }
   try {
     args.monitoringStore.record({
       listenerId: args.listener.id,
@@ -573,6 +609,7 @@ async function forwardTransaction(
           ...(upstreamUrls.length ? { upstreamUrls } : {}),
         }],
       },
+      ...(diagnostics ? { diagnostics } : {}),
       diagnosticsEnabled: args.listener.diagnosticResponses !== false,
     });
   } catch (error) {
@@ -590,12 +627,18 @@ async function forwardTransaction(
       .type(args.operation.responseContentType ?? 'application/json')
       .send(outcome.rawBody ?? '');
   }
-  return reply.code(502).header('X-QuorumGate-Execution-Mode', mode).send({
-    error: 'Transaction submission outcome is ambiguous; check the selected node before retrying.',
-    forwarded: true,
-  });
+  return reply.code(502).header('X-QuorumGate-Execution-Mode', mode).send(ambiguousResponse);
 }
 
 export function ergoApiCatalogue(): readonly ErgoApiOperation[] {
   return ERGO_API_OPERATIONS;
+}
+
+function restDiagnosticOutcomes(outcomes: ProviderOutcome[]): ProviderOutcome[] {
+  return outcomes.map((outcome) => {
+    const prefix = `${outcome.httpStatus}:`;
+    return outcome.normalized?.startsWith(prefix)
+      ? { ...outcome, normalized: outcome.normalized.slice(prefix.length) || undefined }
+      : outcome;
+  });
 }

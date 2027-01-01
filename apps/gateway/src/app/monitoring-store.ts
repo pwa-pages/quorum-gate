@@ -7,6 +7,7 @@ import type {
 } from '@quorum-gate/shared-types';
 
 import { aggregatePerformance } from './performance';
+import { createDiagnostics } from './diagnostics';
 import {
   boundedDetails,
   boundedIdentity,
@@ -81,6 +82,45 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     const timestamp = new Date().toISOString();
     const id = this.nextId++;
     const method = event.method === null ? null : boundedText(event.method);
+    let details = event.details;
+    if (details && (event.outcome !== 'success' || providers.some((provider) => provider.status !== 'valid'))) {
+      const safeEndpoints = createDiagnostics(
+        providers.map((provider) => ({
+          endpoint: provider.endpoint,
+          status: provider.status,
+          contacted: provider.contacted,
+          error: provider.error,
+        })),
+        [], [],
+      ).endpoints;
+      details = {
+        ...details,
+        outcomes: details.outcomes.map((outcome) => {
+          const provider = providers.find((item) => item.endpoint.id === outcome.endpointId);
+          const safe = safeEndpoints.find((item) => item.endpointId === outcome.endpointId);
+          if (!provider) {
+            return outcome;
+          }
+          let status = outcome.status;
+          if (!provider.contacted && provider.status !== 'cancelled') {
+            status = 'not-dispatched';
+          } else if ((provider.status === 'invalid' || provider.status === 'unavailable') && provider.httpStatus === 429) {
+            status = 'rate-limited';
+          } else if ((provider.status === 'invalid' || provider.status === 'unavailable') &&
+                     provider.httpStatus !== undefined && provider.httpStatus >= 400) {
+            status = 'http-error';
+          }
+          return {
+            ...outcome,
+            status,
+            contacted: Boolean(provider.contacted),
+            ...(safe?.error ? { error: safe.error } : {}),
+            ...(provider.httpStatus === undefined ? {} : { httpStatus: provider.httpStatus }),
+            ...(provider.failureKind ? { failureKind: provider.failureKind } : {}),
+          };
+        }),
+      };
+    }
     const record: VerificationRecord = {
       id,
       listenerId,
@@ -94,11 +134,11 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
       totalProviders: event.totalProviders,
       durationMs: event.durationMs,
       timedOutProviders: event.providers.reduce(
-        (count, provider) => count + Number(provider.status === 'timed-out'),
+        (count, provider) => count + Number(provider.contacted && provider.status === 'timed-out'),
         0,
       ),
       disagreements: event.disagreements,
-      details: boundedDetails(event.details),
+      details: boundedDetails(details),
     };
     const sample: RequestPerformanceSample = {
       id,
@@ -131,7 +171,7 @@ export class InMemoryMonitoringStore implements MonitoringStoreApi {
     const stored: StoredEvent = {
       record,
       sample,
-      ...(event.outcome !== 'success' && event.diagnostics
+      ...(event.diagnostics
         ? { diagnostics: event.diagnostics }
         : {}),
       diagnosticsEnabled: event.diagnosticsEnabled ?? true,

@@ -90,18 +90,18 @@ export class RpcEntryProcessor {
     }
 
     let diagnostics: VerificationDiagnostics | undefined;
-    if (snapshot.diagnosticResponses !== false && verification.outcome !== 'success') {
+    if (snapshot.diagnosticResponses !== false) {
       try {
         diagnostics = createDiagnostics(
           providerOutcomes,
           verification.details?.groups ?? [],
           verification.normalizationRules,
           body,
-          gatewayResponse,
+          notification ? undefined : gatewayResponse,
           verification.details?.consensus,
         );
       } catch (error) {
-        this.logger.warn({ err: error }, 'Failure diagnostics could not be recorded');
+        this.logger.warn({ err: error }, 'Request diagnostics could not be recorded');
       }
     }
 

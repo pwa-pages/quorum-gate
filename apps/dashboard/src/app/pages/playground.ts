@@ -1,5 +1,6 @@
-import { Component, inject, OnInit } from '@angular/core';
+import { Component, inject, signal, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { exhaustMap, finalize, timer } from 'rxjs';
 import { GatewayApi } from '../gateway-api';
@@ -13,13 +14,28 @@ import {
 } from '../playground-session';
 import type { ListenerSummary } from '@quorum-gate/shared-types';
 import { buildAnalysisExport } from '../analysis-export';
+import {
+  RunStore,
+  summarizeRun,
+  type AnalysisRunItem,
+  type RunKind,
+  type RunSummary,
+} from '../run-store';
+import {
+  buildCurl,
+  comparisonLabel,
+  copyText,
+  downloadText,
+  evaluateQuorum,
+} from './playground-view';
+import { PlaygroundRun } from './playground-run';
 
 @Component({
   standalone: true,
   selector: 'app-playground',
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, PlaygroundRun],
   templateUrl: './playground.html',
-  styleUrl: './playground.scss',
+  styleUrls: ['./playground.scss', './playground-status.scss'],
 })
 export class Playground implements OnInit {
   readonly session = inject(PlaygroundSession);
@@ -28,9 +44,16 @@ export class Playground implements OnInit {
   timeoutMs = 10000;
   statusMessage = '';
   referenceHeightOffset = 300;
-  readonly expandedTestCases = new Set<string>();
+  readonly editingTestCaseId = signal<string | null>(null);
+  readonly analysis = signal<{ runId: string; requestId: string | null } | null>(null);
+  readonly mode: RunKind =
+    inject(ActivatedRoute, { optional: true })?.snapshot.data['mode'] ?? 'direct';
+  readonly runs = signal<RunSummary[]>([]);
+  readonly lastRunId = signal('');
+  private readonly runStore = inject(RunStore);
 
   ngOnInit(): void {
+    this.refreshRuns();
     this.api.listeners().subscribe({
       next: (listeners: ListenerSummary[]) => {
         this.session.listeners.set(
@@ -75,6 +98,8 @@ export class Playground implements OnInit {
     ) {
       return;
     }
+    this.editingTestCaseId.set(null);
+    this.analysis.set(null);
     this.session.selectedListenerId.set(listenerId);
     this.session.failedExecutionTestCaseIds.set([]);
     const listener = this.currentListener();
@@ -155,7 +180,7 @@ export class Playground implements OnInit {
 
   discover(): void {
     const listenerId = this.session.selectedListenerId();
-    const providerIds = this.session.selectedProviderIds();
+    const providerIds = this.discoveryProviderIds();
     if (!listenerId || providerIds.length === 0) {
       return;
     }
@@ -218,6 +243,8 @@ export class Playground implements OnInit {
     }
 
     const executionId = crypto.randomUUID();
+    const timeoutMs = this.timeoutMs;
+    const recorder = this.runRecorder(executionId, 'direct', selected, providerIds);
     this.session.running.set(true);
     this.session.executionId.set(executionId);
     this.session.runningTestCaseIds.set(
@@ -237,11 +264,15 @@ export class Playground implements OnInit {
       for (const result of results) {
         completed.add(result.testCaseId);
         const key = this.executionKey(result.testCaseId, listenerId);
-        const resultWithDiscovery = executionDiscovery
-          ? { ...result, discovery: executionDiscovery }
-          : result;
+        const resultWithDiscovery = {
+          ...result,
+          timeoutMs,
+          ...(executionDiscovery ? { discovery: executionDiscovery } : {}),
+        };
         existing[key] = [...(existing[key] ?? []), resultWithDiscovery];
+        recorder.add(result.testCaseId, { result: resultWithDiscovery });
       }
+      recorder.save(false);
       this.session.executionResults.set(existing);
       this.session.runningTestCaseIds.update((ids) =>
         ids.filter((id) => !completed.has(id)),
@@ -271,7 +302,7 @@ export class Playground implements OnInit {
         listenerId,
         providerIds,
         executionId,
-        timeoutMs: this.timeoutMs,
+        timeoutMs,
         testCases: selected.map((testCase) => ({
           id: testCase.id,
           request: structuredClone(testCase.request),
@@ -280,6 +311,7 @@ export class Playground implements OnInit {
       .pipe(
         finalize(() => {
           progress.unsubscribe();
+          recorder.save(true);
           this.session.running.set(false);
           this.session.executionId.set(null);
           this.session.runningTestCaseIds.set([]);
@@ -326,6 +358,9 @@ export class Playground implements OnInit {
     }
 
     const executionId = crypto.randomUUID();
+    const providerIds =
+      this.currentListener()?.endpoints.filter((endpoint) => endpoint.enabled).map((endpoint) => endpoint.id) ?? [];
+    const recorder = this.runRecorder(executionId, 'production', selected, providerIds);
     this.session.productionTestRunning.set(true);
     this.session.productionTestExecutionId.set(executionId);
     this.session.runningProductionTestCaseIds.set(
@@ -341,7 +376,9 @@ export class Playground implements OnInit {
         completed.add(result.testCaseId);
         const key = this.productionExecutionKey(result.testCaseId, listenerId);
         existing[key] = [...(existing[key] ?? []), result];
+        recorder.add(result.testCaseId, { production: result });
       }
+      recorder.save(false);
       this.session.productionTestResults.set(existing);
       this.session.runningProductionTestCaseIds.update((ids) =>
         ids.filter((id) => !completed.has(id)),
@@ -378,6 +415,7 @@ export class Playground implements OnInit {
       .pipe(
         finalize(() => {
           progress.unsubscribe();
+          recorder.save(true);
           this.session.runningProductionTestCaseIds.set([]);
           this.session.productionTestRunning.set(false);
           this.session.productionTestExecutionId.set(null);
@@ -431,6 +469,84 @@ export class Playground implements OnInit {
         },
       });
     }
+  }
+
+  private runRecorder(
+    id: string,
+    kind: RunKind,
+    selected: PlaygroundTestCase[],
+    providerIds: string[],
+  ) {
+    const listener = this.currentListener();
+    const requests = new Map(selected.map((testCase) => [testCase.id, structuredClone(testCase)]));
+    const items: AnalysisRunItem[] = [];
+    const run = {
+      id,
+      kind,
+      startedAt: new Date().toISOString(),
+      listener: {
+        id: listener?.id ?? '',
+        name: listener?.name ?? '',
+        slug: listener?.slug ?? '',
+        blockchain: listener?.blockchain ?? 'bsc',
+      },
+      providers: providerIds.map((providerId) => ({
+        id: providerId,
+        name: listener?.endpoints.find((endpoint) => endpoint.id === providerId)?.name || providerId,
+      })),
+      total: selected.length,
+      quorum: kind === 'direct' ? this.session.evaluationQuorum() : (listener?.quorum ?? null),
+      ...(kind === 'direct' ? { timeoutMs: this.timeoutMs } : {}),
+      referenceHeight: this.session.discovery()?.referenceHeight ?? null,
+    };
+    return {
+      add: (testCaseId: string, outcome: Partial<AnalysisRunItem>) => {
+        const testCase = requests.get(testCaseId);
+        if (testCase) {
+          items.push({ testCase, ...outcome });
+        }
+      },
+      save: (complete: boolean) => {
+        if (!items.length) {
+          return;
+        }
+        this.lastRunId.set(id);
+        this.runStore
+          .save({ ...run, complete, items: [...items] })
+          .then(() => this.refreshRuns())
+          .catch(() => {
+            this.statusMessage = 'Unable to store this run for analysis; browser storage may be full';
+          });
+      },
+    };
+  }
+
+  private refreshRuns(): void {
+    this.runStore.list().then(
+      (runs) => this.runs.set(runs.map(summarizeRun)),
+      () => this.runs.set([]),
+    );
+  }
+
+  recentRuns(): RunSummary[] {
+    return this.runs()
+      .filter((run) => run.kind === this.mode && run.listenerId === this.session.selectedListenerId())
+      .slice(0, 5);
+  }
+
+  clearRuns(): void {
+    void this.runStore.clear().then(() => {
+      this.lastRunId.set('');
+      this.analysis.set(null);
+      this.refreshRuns();
+    }, () => {
+      this.statusMessage = 'Unable to clear runs from browser storage';
+    });
+  }
+
+  openRun(runId: string, testCaseId?: string): void {
+    this.editingTestCaseId.set(null);
+    this.analysis.set({ runId, requestId: testCaseId ?? null });
   }
 
   private productionExecutionKey(testCaseId: string, listenerId: string): string {
@@ -494,52 +610,19 @@ export class Playground implements OnInit {
 
   hasCurrentProductionResult(testCase: PlaygroundTestCase): boolean {
     const result = this.latestProduction(testCase.id);
-    if (!result) {
+    if (!result || this.session.requestValidationErrors()[testCase.id]) {
       return false;
     }
     return JSON.stringify(result.request) === JSON.stringify(testCase.request);
   }
 
   consensus(result: ExecutionResult) {
-    const evaluations = result.consensusEvaluations;
-    if (!evaluations || evaluations.status !== 'evaluated') {
-      return evaluations;
-    }
-
-    const quorum = this.session.evaluationQuorum();
-    const decision = evaluations.decisions.find(
-      (item) => item.quorum === quorum,
-    );
-    if (!decision) {
-      return {
-        status: 'invalid-quorum' as const,
-        reason: `Quorum must be a strict majority of the ${result.selectedProviderCount} selected providers and no greater than that count.`,
-      };
-    }
-
-    const selected = result.providerOutcomes.find(
-      (provider) => provider.providerId === decision.endpointId,
-    );
-
-    return {
-      status: 'evaluated' as const,
-      strategy: evaluations.strategy,
-      agreement: evaluations.agreement,
-      ...decision,
-      ...(selected ? { selectedResponse: selected.rawResponse } : {}),
-    };
+    return evaluateQuorum(result, this.session.evaluationQuorum());
   }
 
   comparisonConsensusState(result: ExecutionResult): 'accepted' | 'rejected' | null {
     const evaluation = this.consensus(result);
     return evaluation?.status === 'evaluated' ? evaluation.state : null;
-  }
-
-  providerName(result: ExecutionResult, providerId: string): string {
-    return (
-      result.selectedProviders.find((provider) => provider.id === providerId)
-        ?.name || providerId
-    );
   }
 
   private exportExecution(testCaseId: string) {
@@ -561,24 +644,11 @@ export class Playground implements OnInit {
   }
 
   statusLabel(testCaseId: string): string {
-    return this.statusLabelFor(this.status(testCaseId));
+    return comparisonLabel(this.status(testCaseId));
   }
 
-  statusLabelFor(status: string): string {
-    const labels: Record<string, string> = {
-      'not-executed': 'Not executed',
-      running: 'Running',
-      identical: 'Identical',
-      'identical-after-normalization': 'Identical after normalization',
-      'json-differences': 'JSON differences',
-      'insufficient-responses': 'Insufficient responses',
-      'no-successful-responses': 'No successful responses',
-      'unsupported-rpc-method': 'Unsupported RPC method',
-      'invalid-request': 'Invalid request',
-      'execution-error': 'Execution error',
-      cancelled: 'Cancelled',
-    };
-    return labels[status] ?? status;
+  shortStatusLabel(testCaseId: string): string {
+    return comparisonLabel(this.status(testCaseId), true);
   }
 
   visibleTestCases(): PlaygroundTestCase[] {
@@ -591,12 +661,24 @@ export class Playground implements OnInit {
     });
   }
 
-  toggleExpanded(testCaseId: string): void {
-    if (this.expandedTestCases.has(testCaseId)) {
-      this.expandedTestCases.delete(testCaseId);
-    } else {
-      this.expandedTestCases.add(testCaseId);
-    }
+  editRequest(testCaseId: string): void {
+    this.analysis.set(null);
+    this.editingTestCaseId.set(testCaseId);
+  }
+
+  editingTestCase(): PlaygroundTestCase | undefined {
+    return this.session.testCases().find((testCase) => testCase.id === this.editingTestCaseId());
+  }
+
+  closePanel(): void {
+    this.analysis.set(null);
+    this.editingTestCaseId.set(null);
+  }
+
+  productionCapabilities(testCase: PlaygroundTestCase) {
+    return this.session
+      .productionSupport()
+      ?.methods.find((item) => item.method === testCase.method)?.capabilities;
   }
 
   toggleTestCase(testCase: PlaygroundTestCase): void {
@@ -618,25 +700,6 @@ export class Playground implements OnInit {
     );
   }
 
-  differenceValue(
-    result: ExecutionResult,
-    difference: ExecutionResult['rawDifferences']['differences'][number],
-    providerId: string,
-  ): string {
-    const outcome = result.providerOutcomes.find(
-      (provider) => provider.providerId === providerId,
-    );
-    if (
-      outcome &&
-      outcome.status !== 'success' &&
-      outcome.status !== 'null-result'
-    ) {
-      return `(${outcome.status})`;
-    }
-
-    return difference.values[providerId] ?? '(missing)';
-  }
-
   canRunSelected(): boolean {
     return this.canRun(
       this.session.testCases().filter((testCase) => testCase.selected),
@@ -649,6 +712,13 @@ export class Playground implements OnInit {
 
   canRunTestCase(testCase: PlaygroundTestCase): boolean {
     return this.canRun([testCase]);
+  }
+
+  /** Production runs always use the listener's enabled providers. */
+  discoveryProviderIds(): string[] {
+    return this.mode === 'production'
+      ? (this.currentListener()?.endpoints.filter((endpoint) => endpoint.enabled).map((endpoint) => endpoint.id) ?? [])
+      : this.session.selectedProviderIds();
   }
 
   currentListener() {
@@ -741,7 +811,7 @@ export class Playground implements OnInit {
   private canRun(testCases: PlaygroundTestCase[]): boolean {
     return (
       testCases.length > 0 &&
-      this.session.selectedProviderIds().length > 0 &&
+      this.discoveryProviderIds().length > 0 &&
       !this.session.running() &&
       !testCases.some(
         (testCase) =>
@@ -753,9 +823,6 @@ export class Playground implements OnInit {
 
   private executionKey(testCaseId: string, listenerId: string): string {
     return `${listenerId}:${testCaseId}`;
-  }
-  formatDuration(duration?: number): string {
-    return typeof duration === 'number' ? `${duration.toFixed(1)} ms` : '—';
   }
   private managementErrorMessage(
     error: {
@@ -770,20 +837,10 @@ export class Playground implements OnInit {
     return error.status ? `HTTP ${error.status}: ${message}` : message;
   }
   copy(text: string): void {
-    void navigator.clipboard?.writeText(text);
-  }
-  copyJson(testCase: PlaygroundTestCase): void {
-    this.copy(this.requestJson(testCase));
+    copyText(text);
   }
   download(name: string, text: string): void {
-    const url = URL.createObjectURL(
-      new Blob([text], { type: 'application/json' }),
-    );
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    downloadText(name, text);
   }
   exportFixture(testCase: PlaygroundTestCase): void {
     const fixture = {
@@ -910,64 +967,15 @@ export class Playground implements OnInit {
 
   copyCurl(testCase: PlaygroundTestCase): void {
     const listener = this.currentListener();
-    if (listener?.blockchain === 'ergo') {
-      if (this.session.requestValidationErrors()[testCase.id]) {
-        this.statusMessage = 'Fix the request JSON before copying curl';
-        return;
-      }
-      const request = testCase.request;
-      const match = /^(GET|HEAD|POST) (\/\S+)$/.exec(testCase.method);
-      if (
-        !match ||
-        request.restOperationId !== testCase.originalRequest?.restOperationId
-      ) {
-        this.statusMessage = 'Unable to construct curl for this REST operation';
-        return;
-      }
-      let missingParameter = false;
-      const path = match[2].replace(/\{([^}]+)\}/g, (_placeholder, name: string) => {
-        const value = request.pathParameters?.[name];
-        if (typeof value !== 'string' || value.length === 0) {
-          missingParameter = true;
-          return '';
-        }
-        return encodeURIComponent(value);
-      });
-      if (missingParameter) {
-        this.statusMessage = 'Provide all REST path parameters before copying curl';
-        return;
-      }
-      const query = new URLSearchParams(request.queryParameters ?? {}).toString();
-      const url = `${location.origin}/rest/${encodeURIComponent(listener.slug)}${path}${query ? `?${query}` : ''}`;
-      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-      const method = match[1] === 'HEAD' ? '--head' : `--request ${match[1]}`;
-      const body = typeof request.body === 'string'
-        ? ` --header 'content-type: application/json' --data-raw ${quote(request.body)}`
-        : '';
-      this.copy(`curl ${method}${body} ${quote(url)}`);
+    if (listener?.blockchain === 'ergo' && this.session.requestValidationErrors()[testCase.id]) {
+      this.statusMessage = 'Fix the request JSON before copying curl';
       return;
     }
-    const url = listener ? `/rpc/${listener.slug}` : '/rpc/selected-listener';
-    const command = `curl --request POST --header 'content-type: application/json' --data '${this.requestJson(testCase).replace(/'/g, `'\\''`)}' '${url}'`;
-    this.copy(command);
-  }
-
-  rawPreview(result: ExecutionResult, providerId: string): string {
-    const provider = result.providerOutcomes.find(
-      (item) => item.providerId === providerId,
-    );
-    const raw = provider?.rawResponse ?? '';
-    return raw.length > 4000
-      ? `${raw.substring(0, 4000)}\n… preview truncated …`
-      : raw;
-  }
-
-  providerOutcomes(result: ExecutionResult) {
-    return result.selectedProviders.map((selected) => ({
-      selected,
-      result: result.providerOutcomes.find(
-        (outcome) => outcome.providerId === selected.id,
-      ),
-    }));
+    const curl = buildCurl(listener, testCase, testCase.request, this.requestJson(testCase));
+    if ('error' in curl) {
+      this.statusMessage = curl.error;
+      return;
+    }
+    this.copy(curl.command);
   }
 }

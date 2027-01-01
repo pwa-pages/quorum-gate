@@ -430,7 +430,7 @@ describe('routed dashboard', () => {
     harness.detectChanges();
 
     expect(api.developerPlaygroundStatus).toHaveBeenCalledTimes(2);
-    expect(element.textContent).toContain('RPC Playground');
+    expect(element.textContent).toContain('Playground runs');
     harness.fixture.destroy();
   }));
 
@@ -781,8 +781,8 @@ describe('routed dashboard', () => {
     navigate('/listeners/one/history');
     click(element, 'View details');
     for (const text of [
-      'Group 1: 2',
-      'Successful response',
+      'Group 1',
+      'Valid response; no quorum',
       'Invalid response',
       'Timeout',
       'Transport failure',
@@ -792,7 +792,47 @@ describe('routed dashboard', () => {
     harness.fixture.destroy();
   }));
 
-  it('displays redacted REST request metadata even when response diagnostics are disabled', fakeAsync(() => {
+  it('shows gateway overload and separates the REST response from consensus', fakeAsync(() => {
+      sessionStorage.setItem('quorumgate-api-token', 'test-token');
+      api.listeners.mockReturnValue(of([listener('one')]));
+      api.monitoring.mockReturnValue(of({
+        history: [{
+          id: 9, listenerId: 'one', timestamp: '2026-01-01T00:00:00Z',
+          success: false, outcome: 'failed', errorCode: 502, method: 'getBoxesByTokenIdUnspent',
+          agreeingProviders: 0, totalProviders: 3, durationMs: 1,
+          timedOutProviders: 0, disagreements: 0,
+          details: {
+            restRequest: { method: 'GET', incomingPath: '/rest/[redacted]' },
+            consensus: {
+              strategy: 'rest-structural-quorum', agreement: 'exact',
+              requiredQuorum: 2, validResponses: 0, decision: 'rejected',
+              rejectionReason: 'Insufficient valid responses',
+            },
+            groups: [],
+            outcomes: ['a', 'b', 'c'].map((endpointId) => ({
+              endpointId, endpointName: endpointId, status: 'not-dispatched',
+              contacted: false, failureKind: 'queue-full', error: 'Upstream concurrency queue is full',
+            })),
+          },
+        }],
+        statistics: null,
+      }));
+      api.diagnostics.mockReturnValue(of({ diagnostics: null, status: 'disabled' }));
+      const element = start('/listeners/one/history');
+      expect(element.textContent).toContain('Gateway overloaded');
+      click(element, 'View details');
+      for (const text of [
+        'Gateway overloaded', 'Configured providers: 3', 'Providers contacted: 0',
+        'Required quorum: 2', 'Valid responses: 0',
+        'Not dispatched', 'Upstream concurrency queue is full', 'HTTP response status: 502',
+      ]) {
+        expect(element.textContent).toContain(text);
+      }
+      expect(element.textContent).not.toContain('JSON-RPC error: 502');
+      expect(element.textContent).not.toContain('Transport failure');
+      harness.fixture.destroy();
+  }));
+  it('hides redacted REST URLs while retaining operation details', fakeAsync(() => {
     sessionStorage.setItem('quorumgate-api-token', 'test-token');
     api.listeners.mockReturnValue(of([listener('one')]));
     api.monitoring.mockReturnValue(of({
@@ -820,10 +860,9 @@ describe('routed dashboard', () => {
     const element = start('/listeners/one/history');
     click(element, 'View details');
     expect(element.textContent).toContain('HTTP method: GET');
-    expect(element.textContent).toContain('Incoming path (before normalization): /rest/[redacted]/blocks?offset=2&limit=1');
-    expect(element.textContent).toContain('Resolved operation: getHeaderIds');
+    expect(element.textContent).not.toContain('[redacted]');
+    expect(element.textContent).toContain('Operation: getHeaderIds');
     expect(element.textContent).toContain('Execution strategy: rest-structural-quorum');
-    expect(element.textContent).toContain('Upstream URL: https://[redacted]/[redacted]/blocks?limit=1&offset=2');
     harness.fixture.destroy();
   }));
 
@@ -867,10 +906,9 @@ describe('routed dashboard', () => {
     );
     click(element, 'View details');
     expect(element.textContent).toContain(
-      '4 endpoints support the selected height',
+      '4 support the selected height',
     );
-    expect(element.textContent).toContain('Group 1: 2');
-    expect(element.textContent).not.toContain('Group 1 (quorum)');
+    expect(element.textContent).toContain('Height support does not imply identical responses');
     expect(element.textContent).toContain('"selectedHeight": "0x10"');
     harness.fixture.destroy();
   }));
@@ -923,39 +961,37 @@ describe('routed dashboard', () => {
     const rows = element.querySelectorAll<HTMLTableRowElement>('tbody tr');
     expect(rows[0].textContent).not.toContain('Original Node');
     click(rows[0], 'View details');
-    expect(element.textContent).toContain(
-      'Group 1 (quorum): 2 (Original Node, Unknown endpoint)',
-    );
-    expect(element.textContent).toContain(
-      'Unknown endpoint: Successful response (different from quorum)',
-    );
-    expect(element.querySelector('pre')).toBeNull();
-    click(element, 'Show agreed JSON');
-    expect(element.querySelector('pre')?.textContent).toContain(
+    const providers = element.querySelectorAll('.provider-table tbody tr');
+    expect(providers[0].textContent).toContain('Original Node');
+    expect(providers[1].textContent).toContain('Group 1');
+    expect(providers[2].textContent).toContain('Different response group');
+    const response = element.querySelectorAll<HTMLDetailsElement>('.response-diagnostics > details')[1];
+    expect(response.open).toBe(false);
+    response.querySelector('summary')?.click();
+    expect(response.open).toBe(true);
+    expect(response.querySelector('pre')?.textContent).toContain(
       '  "result": {',
     );
-    expect(element.querySelector('pre')?.textContent).toContain(
+    expect(response.querySelector('pre')?.textContent).toContain(
       '"number": 1e3',
     );
     tick(8000);
     harness.detectChanges();
-    expect(element.querySelector('pre')).not.toBeNull();
-    click(element, 'Hide agreed JSON');
+    expect(response.open).toBe(true);
     click(element, 'Back to history');
     click(
       element.querySelectorAll<HTMLTableRowElement>('tbody tr')[1],
       'View details',
     );
-    expect(element.textContent).toContain(
-      'Node: Successful response (matching quorum)',
-    );
-    expect(element.textContent).toContain('Agreed JSON unavailable');
+    expect(element.querySelector('.provider-table')?.textContent).toContain('Node');
+    expect(element.querySelector('.provider-table')?.textContent).toContain('Matches selected group');
+    expect(element.textContent).toContain('Response payload unavailable');
     click(element, 'Back to history');
     click(
       element.querySelectorAll<HTMLTableRowElement>('tbody tr')[2],
       'View details',
     );
-    expect(element.textContent).toContain('Historical details unavailable');
+    expect(element.textContent).toContain('Provider outcomes unavailable');
     harness.fixture.destroy();
   }));
 
@@ -1001,6 +1037,8 @@ describe('routed dashboard', () => {
     api.diagnostics.mockReturnValue(
       of({
         diagnostics: {
+          incomingRequest: '{"id":9223372036854775807}',
+          outgoingResponse: '{"error":"disagreement"}',
           endpoints: [
             {
               endpointId: 'a',
@@ -1029,30 +1067,44 @@ describe('routed dashboard', () => {
     expect(element.textContent).not.toContain('result');
     click(element, 'View details');
     expect(api.diagnostics).toHaveBeenCalledWith('one', 8);
-    const box = element.querySelector<HTMLDetailsElement>(
-      '.response-diagnostics details',
-    );
+    const differences = element.querySelector('.difference-table');
+    expect(differences?.textContent).toContain('$["result"]');
+    expect(differences?.textContent).toContain('Group 2');
+    expect(differences?.textContent).toContain('1');
+    expect(differences?.textContent).toContain('2');
+    const providers = element.querySelectorAll('.provider-table tbody tr');
+    expect(providers[0].textContent).toContain('First node');
+    expect(providers[0].textContent).toContain('200');
+    expect(providers[0].textContent).toContain('5 ms');
+    expect(providers[1].textContent).toContain('Group 2');
+    const disclosures = element.querySelectorAll<HTMLDetailsElement>('.response-diagnostics > details');
+    expect(Array.from(disclosures).every((item) => !item.open)).toBe(true);
+    expect(disclosures[0].textContent).toContain('Request details and payload');
+    expect(disclosures[0].textContent).toContain('9223372036854775807');
+    expect(disclosures[0].querySelector('.key')?.textContent).toBe('"id"');
+    expect(disclosures[0].querySelector('.number')?.textContent).toBe('9223372036854775807');
+    expect(disclosures[1].textContent).toContain('Response sent to client');
+    expect(disclosures[1].textContent).toContain('disagreement');
+    expect(disclosures[2].textContent).toContain('First node');
+    const box = disclosures[disclosures.length - 1];
     expect(box?.open).toBe(false);
     expect(box?.querySelector('summary')?.textContent).toContain(
-      'Diagnostics JSON',
+      'Complete diagnostics JSON',
     );
     expect(
-      element.querySelectorAll('.response-diagnostics details'),
-    ).toHaveLength(1);
+      element.querySelectorAll('.response-diagnostics > details'),
+    ).toHaveLength(4);
     const json = JSON.parse(box?.querySelector('pre')?.textContent ?? '');
     expect(json.endpoints).toHaveLength(2);
     expect(json.endpoints[0]).toMatchObject({
-      endpoint: 'First node',
+      endpointId: 'a',
       state: 'completed',
       group: 1,
       httpStatus: 200,
       latencyMs: 5,
-      original: { result: 1 },
-      normalized: { result: 1 },
+      original: '{"result":1}',
+      normalized: '{"result":1}',
     });
-    expect(json.differencesFromGroup1).toEqual([
-      { group: 2, path: '$["result"]', baseline: '1', value: '2' },
-    ]);
     box?.querySelector('summary')?.click();
     expect(box?.open).toBe(true);
     const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -1073,6 +1125,92 @@ describe('routed dashboard', () => {
         Reflect.deleteProperty(navigator, 'clipboard');
       }
     }
+    harness.fixture.destroy();
+  }));
+
+  it('shows compact differences, truncation and actual provider errors without inventing a baseline group', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    api.listeners.mockReturnValue(of([listener('one')]));
+    api.monitoring.mockReturnValue(of({
+      history: [{
+        id: 11, listenerId: 'one', timestamp: '2026-01-01T00:00:00Z',
+        success: false, outcome: 'rejected', method: 'eth_blockNumber',
+        agreeingProviders: 1, totalProviders: 3, durationMs: 42,
+        timedOutProviders: 1, disagreements: 1,
+        details: {
+          groups: [{ endpointIds: ['a'], count: 1 }, { endpointIds: ['b'], count: 1 }],
+          consensus: { strategy: 'exact', agreement: 'exact', requiredQuorum: 3, validResponses: 2, decision: 'rejected', rejectionReason: 'Insufficient valid responses' },
+          outcomes: [
+            { endpointId: 'a', endpointName: 'Alpha', status: 'unresolved' },
+            { endpointId: 'b', endpointName: 'Beta', status: 'disagreeing' },
+            { endpointId: 'c', endpointName: 'Gamma', status: 'timed-out', error: 'Deadline exceeded' },
+          ],
+        },
+      }],
+      statistics: null,
+    }));
+    api.diagnostics.mockReturnValue(of({ diagnostics: {
+      format: 'quorumgate-compact-v1',
+      payloadsOmitted: true,
+      truncated: true,
+      endpoints: [
+        { endpointId: 'a', state: 'completed', group: 1, latencyMs: 10, httpStatus: 200 },
+        { endpointId: 'b', state: 'completed', group: 2, latencyMs: 12, httpStatus: 200 },
+        { endpointId: 'c', state: 'timed-out', latencyMs: 42, error: 'Deadline exceeded' },
+      ],
+      differences: [{ group: 2, path: '$["result"]', baseline: '"0x1"', value: '"0x2"' }],
+    } }));
+    const element = start('/listeners/one/history');
+    click(element, 'View details');
+    expect(element.querySelector('.failure-summary')?.textContent).toContain('Insufficient valid responses');
+    expect(element.querySelector('.failure-summary')?.textContent).toContain('timeouts');
+    expect(element.querySelector('.difference-table')?.textContent).toContain('Baseline response');
+    expect(element.querySelector('.difference-table')?.textContent).toContain('"0x2"');
+    expect(element.querySelector('[aria-label="Response differences"]')?.textContent).toContain('truncated');
+    const rows = element.querySelectorAll('.provider-table tbody tr');
+    expect(rows).toHaveLength(3);
+    expect(rows[2].textContent).toContain('Gamma');
+    expect(rows[2].textContent).toContain('Timeout');
+    expect(rows[2].textContent).toContain('Deadline exceeded');
+    expect(rows[2].textContent).toContain('42 ms');
+    harness.fixture.destroy();
+  }));
+
+  it('summarizes provider failures and reports unavailable comparisons', fakeAsync(() => {
+    sessionStorage.setItem('quorumgate-api-token', 'test-token');
+    api.listeners.mockReturnValue(of([listener('one')]));
+    api.monitoring.mockReturnValue(of({
+      history: [{
+        id: 12, listenerId: 'one', timestamp: '2026-01-01T00:00:00Z',
+        success: false, outcome: 'failed', method: 'eth_call',
+        agreeingProviders: 0, totalProviders: 2, durationMs: 42,
+        timedOutProviders: 0, disagreements: 0,
+        details: {
+          groups: [{ endpointIds: ['a'], count: 1 }, { endpointIds: ['b'], count: 1 }],
+          consensus: { strategy: 'exact', agreement: 'exact', requiredQuorum: 2, validResponses: 0, decision: 'rejected', rejectionReason: 'Insufficient valid responses' },
+          outcomes: [
+            { endpointId: 'a', endpointName: 'Alpha', status: 'unavailable', failureKind: 'connection', error: 'Connection refused' },
+            { endpointId: 'b', endpointName: 'Beta', status: 'http-error', httpStatus: 503, error: 'Service unavailable' },
+          ],
+        },
+      }],
+      statistics: null,
+    }));
+    api.diagnostics.mockReturnValue(of({ diagnostics: {
+      endpoints: [
+        { endpointId: 'a', state: 'completed', group: 1 },
+        { endpointId: 'b', state: 'completed', group: 2, normalized: '{"result":2}' },
+      ],
+    } }));
+    const element = start('/listeners/one/history');
+    click(element, 'View details');
+    expect(element.querySelector('.failure-summary')?.textContent).toContain('provider errors or invalid responses');
+    expect(element.querySelector('[aria-label="Response differences"]')?.textContent).toContain('unavailable');
+    const rows = element.querySelectorAll('.provider-table tbody tr');
+    expect(rows[0].textContent).toContain('Connection failure');
+    expect(rows[0].textContent).toContain('Connection refused');
+    expect(rows[1].textContent).toContain('503');
+    expect(rows[1].textContent).toContain('Service unavailable');
     harness.fixture.destroy();
   }));
 

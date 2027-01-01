@@ -9,7 +9,7 @@ import type { BlockchainRpcHandler, JsonRpcRequest } from '@quorum-gate/blockcha
 import type { EndpointTestResult, UpstreamEndpoint } from '@quorum-gate/shared-types';
 import type { GatewayConfig } from './config';
 import { postUpstream, requestUpstream, UpstreamHttpError } from './upstream';
-import type { UpstreamSemaphore } from './upstream-semaphore';
+import { UpstreamQueueFullError, type UpstreamSemaphore } from './upstream-semaphore';
 import type { ProviderOutcome } from './diagnostics';
 import { errorMessage } from './errors';
 import { parseTree } from 'jsonc-parser';
@@ -43,6 +43,19 @@ export interface RestProviderRequest {
   body?: string;
   followRedirects?: boolean;
   onRequestUrl?: (url: URL, redirect: number) => void;
+}
+
+function networkFailureKind(error: unknown): 'dns' | 'connection' | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return undefined;
+  }
+  if (error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN') {
+    return 'dns';
+  }
+  if (['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH'].includes(String(error.code))) {
+    return 'connection';
+  }
+  return undefined;
 }
 
 export class RpcVerificationService {
@@ -137,6 +150,7 @@ export class RpcVerificationService {
       return {
         endpoint,
         error: message,
+        ...(!signal.aborted && networkFailureKind(error) ? { failureKind: networkFailureKind(error) } : {}),
         latencyMs: performance.now() - started,
         ...(error instanceof UpstreamHttpError ? { rawBody: error.body } : {}),
         ...(outcomeHttpStatus !== undefined ? { httpStatus: outcomeHttpStatus } : {}),
@@ -168,9 +182,20 @@ export class RpcVerificationService {
       });
       signal.throwIfAborted();
       const validationStarted = performance.now();
-      const canonical = result.body.length
-        ? canonicalLosslessJson(result.body)
-        : '';
+      let canonical: string;
+      try {
+        canonical = result.body.length ? canonicalLosslessJson(result.body) : '';
+      } catch (error) {
+        return {
+          endpoint,
+          status: 'invalid',
+          error: errorMessage(error),
+          httpStatus: result.statusCode,
+          rawBody: result.body,
+          latencyMs: performance.now() - started,
+          contacted: true,
+        };
+      }
       const validationDurationMs = performance.now() - validationStarted;
       return {
         endpoint,
@@ -198,10 +223,13 @@ export class RpcVerificationService {
       } else if (error instanceof UpstreamHttpError) {
         httpStatus = error.statusCode;
         status = 'invalid';
+      } else if (message.toLowerCase().includes('timed out')) {
+        status = 'timed-out';
       }
       return {
         endpoint,
         error: message,
+        ...(!signal.aborted && networkFailureKind(error) ? { failureKind: networkFailureKind(error) } : {}),
         latencyMs: performance.now() - started,
         ...(httpStatus !== undefined ? { httpStatus } : {}),
         ...(error instanceof UpstreamHttpError ? { rawBody: error.body } : {}),
@@ -244,6 +272,9 @@ export class RpcVerificationService {
       );
     };
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    if (externalSignal?.aborted) {
+      onExternalAbort();
+    }
     let next = 0;
 
     const cancelUnnecessary = (): void => {
@@ -348,6 +379,7 @@ export class RpcVerificationService {
             endpoint,
             error: message,
             status,
+            ...(error instanceof UpstreamQueueFullError ? { failureKind: 'queue-full' as const } : {}),
             startedAtMs: providerStartedAt,
             queueDurationMs,
             totalDurationMs: performance.now() - providerStartedAt,

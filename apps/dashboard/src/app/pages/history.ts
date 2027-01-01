@@ -14,7 +14,6 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { catchError, map, of, startWith, Subscription, switchMap } from 'rxjs';
 import { LucideArrowLeft } from '@lucide/angular';
-import { applyEdits, format } from 'jsonc-parser';
 import type {
   ListenerStatistics,
   ListenerSummary,
@@ -25,11 +24,12 @@ import type {
 } from '@quorum-gate/shared-types';
 import { PageState, errorMessage } from '../page-state';
 import { responseDifferences } from './response-differences';
+import { HistoryJson } from './history-json';
 
 @Component({
   standalone: true,
   selector: 'app-history',
-  imports: [DatePipe, DecimalPipe, JsonPipe, RouterLink, LucideArrowLeft],
+  imports: [DatePipe, DecimalPipe, JsonPipe, RouterLink, LucideArrowLeft, HistoryJson],
   templateUrl: './history.html',
   styleUrl: './history.scss',
 })
@@ -63,7 +63,6 @@ export class History extends PageState {
   protected readonly nextCursor = signal<number | null>(null);
   protected readonly newRecords = signal(false);
   protected readonly statistics = signal<ListenerStatistics | null>(null);
-  protected readonly expandedRecordId = signal<number | null>(null);
   protected readonly selectedRecord = signal<VerificationRecord | null>(null);
   protected readonly diagnostics = signal<VerificationDiagnostics | null>(null);
   protected readonly diagnosticsLoading = signal(false);
@@ -76,72 +75,33 @@ export class History extends PageState {
   });
   protected readonly diagnosticsJson = computed(() => {
     const diagnostics = this.diagnostics();
-    const record = this.selectedRecord();
     if (!diagnostics) {
       return '';
     }
-    const parse = (value: string | undefined): unknown => {
-      if (value === undefined) {
-        return undefined;
-      }
-      try {
-        return JSON.parse(value);
-      } catch {
-        return value;
-      }
-    };
-    const comparison = this.differences();
-    return JSON.stringify(
-      {
-        incomingRequest: parse(diagnostics.incomingRequest),
-        outgoingResponse: parse(diagnostics.outgoingResponse),
-        requestOmitted: diagnostics.requestOmitted,
-        responseOmitted: diagnostics.responseOmitted,
-        omitted: diagnostics.omitted,
-        excludedPaths: diagnostics.excludedPaths,
-        compactFormat: 'format' in diagnostics ? diagnostics.format : undefined,
-        payloadsOmitted:
-          'payloadsOmitted' in diagnostics
-            ? diagnostics.payloadsOmitted
-            : undefined,
-        consensus: diagnostics.consensus ?? record?.details?.consensus,
-        endpoints: diagnostics.endpoints.map((endpoint) => ({
-          endpoint: record
-            ? this.endpointName(record, endpoint.endpointId)
-            : (this.selectedListener()?.endpoints.find(
-                (item) => item.id === endpoint.endpointId,
-              )?.name ?? endpoint.endpointId),
-          endpointId: endpoint.endpointId,
-          state: endpoint.state,
-          group: endpoint.group,
-          httpStatus: endpoint.httpStatus,
-          latencyMs: endpoint.latencyMs,
-          error: endpoint.error,
-          responseOmitted: endpoint.responseOmitted,
-          normalizationOmitted: endpoint.normalizationOmitted,
-          original: parse(endpoint.original),
-          normalized: parse(endpoint.normalized),
-        })),
-        differencesFromGroup1: comparison?.differences,
-        comparisonUnavailableGroups: comparison?.unavailableGroups.length
-          ? comparison.unavailableGroups
-          : undefined,
-        comparisonTruncated: comparison?.truncated || undefined,
-      },
-      null,
-      2,
-    );
+    return JSON.stringify(diagnostics, null, 2);
   });
-  protected readonly formattedResponse = computed(() => {
-    const response = this.history().find(
-      (record) => record.id === this.expandedRecordId(),
-    )?.details?.agreedResponse;
-    return response === undefined
-      ? null
-      : applyEdits(
-          response,
-          format(response, undefined, { insertSpaces: true, tabSize: 2 }),
-        );
+  protected readonly providerRows = computed(() => {
+    const record = this.selectedRecord();
+    if (!record) {
+      return [];
+    }
+    const outcomes = record.details?.outcomes ?? [];
+    const diagnostics = this.diagnostics()?.endpoints ?? [];
+    const ids = [...new Set([...outcomes.map((item) => item.endpointId), ...diagnostics.map((item) => item.endpointId)])];
+    return ids.map((id) => {
+      const outcome = outcomes.find((item) => item.endpointId === id);
+      const diagnostic = diagnostics.find((item) => item.endpointId === id);
+      const groupIndex = record.details?.groups.findIndex((group) => group.endpointIds.includes(id)) ?? -1;
+      return {
+        id,
+        name: this.endpointName(record, id),
+        outcome: outcome ? this.endpointOutcome(outcome, record) : this.diagnosticOutcome(diagnostic?.state),
+        error: outcome?.error ?? diagnostic?.error,
+        httpStatus: outcome?.httpStatus ?? diagnostic?.httpStatus,
+        latencyMs: diagnostic?.latencyMs,
+        group: diagnostic?.group ?? (groupIndex >= 0 ? groupIndex + 1 : undefined),
+      };
+    });
   });
   constructor() {
     super();
@@ -197,7 +157,6 @@ export class History extends PageState {
         this.historyScrollTop = 0;
         this.latestId = 0;
         this.statistics.set(null);
-        this.expandedRecordId.set(null);
         this.selectedRecord.set(null);
         this.diagnostics.set(null);
       },
@@ -372,15 +331,6 @@ export class History extends PageState {
       'Unknown endpoint'
     );
   }
-  protected groupNames(
-    record: VerificationRecord,
-    endpointIds: string[],
-  ): string {
-    return endpointIds.map((id) => this.endpointName(record, id)).join(', ');
-  }
-  protected toggleResponse(id: number): void {
-    this.expandedRecordId.update((current) => (current === id ? null : id));
-  }
   protected showDetails(record: VerificationRecord): void {
     this.historyScrollTop = this.document.defaultView?.scrollY ?? 0;
     this.selectedRecord.set(record);
@@ -421,18 +371,11 @@ export class History extends PageState {
   }
   protected closeDetails(): void {
     this.selectedRecord.set(null);
-    this.expandedRecordId.set(null);
     afterNextRender(
       () => {
         this.document.defaultView?.scrollTo(0, this.historyScrollTop);
       },
       { injector: this.injector },
-    );
-  }
-  protected formatJson(value: string): string {
-    return applyEdits(
-      value,
-      format(value, undefined, { insertSpaces: true, tabSize: 2 }),
     );
   }
   protected async copyJson(value: string): Promise<void> {
@@ -446,9 +389,9 @@ export class History extends PageState {
   protected outcomeLabel(status: string): string {
     const labels: Record<string, string> = {
       response: 'Successful response',
-      matching: 'Successful response (matching quorum)',
-      disagreeing: 'Successful response (different from quorum)',
-      unresolved: 'Successful response (historical, no quorum)',
+      matching: 'Matches selected group',
+      disagreeing: 'Different response group',
+      unresolved: 'Valid response; no quorum',
       invalid: 'Invalid response',
       unavailable: 'Transport failure',
       'rate-limited': 'Rate limited',
@@ -459,11 +402,122 @@ export class History extends PageState {
     };
     return labels[status] ?? status;
   }
+  protected endpointOutcome(
+    outcome: NonNullable<VerificationRecord['details']>['outcomes'][number],
+    record: VerificationRecord,
+  ): string {
+    const diagnostic = this.diagnostics()?.endpoints.find(
+      (item) => item.endpointId === outcome.endpointId,
+    );
+    const neverDispatched = outcome.contacted === false || diagnostic?.state === 'never-dispatched';
+    let label = this.outcomeLabel(outcome.status);
+    if (record.details?.consensus?.strategy === 'ergo-quorum-relative-minimum') {
+      if (outcome.status === 'matching') {
+        label = 'Eligible for height selection';
+      }
+      if (outcome.status === 'unresolved') {
+        label = record.success ? 'Below acceptable height' : 'Valid height; no quorum';
+      }
+    }
+    if (neverDispatched && outcome.status !== 'cancelled') {
+      label = 'Not dispatched';
+    } else if (outcome.failureKind === 'dns') {
+      label = 'DNS failure';
+    } else if (outcome.failureKind === 'connection') {
+      label = 'Connection failure';
+    }
+    return label;
+  }
+  protected diagnosticOutcome(state: VerificationDiagnostics['endpoints'][number]['state'] | undefined): string {
+    const labels: Record<string, string> = {
+      'never-dispatched': 'Not dispatched',
+      'timed-out': 'Timeout',
+      cancelled: 'Cancelled',
+      completed: 'Completed',
+    };
+    return state ? labels[state] : 'Unavailable';
+  }
+  protected failureReason(record: VerificationRecord): string {
+    if (this.requestOutcome(record) === 'Gateway overloaded') {
+      return 'Upstream concurrency queue is full.';
+    }
+    const consensus = record.details?.consensus ?? this.diagnostics()?.consensus;
+    if (consensus && consensus.validResponses < consensus.requiredQuorum) {
+      const outcomes = record.details?.outcomes ?? [];
+      const causes: string[] = [];
+      if (outcomes.some((item) => item.failureKind === 'queue-full')) {
+        causes.push('concurrency exhaustion');
+      }
+      if (outcomes.some((item) => item.status === 'timed-out')) {
+        causes.push('timeouts');
+      }
+      if (outcomes.some((item) => ['unavailable', 'http-error', 'rate-limited', 'invalid'].includes(item.status))) {
+        causes.push('provider errors or invalid responses');
+      }
+      const reason = consensus.rejectionReason?.toLowerCase().includes('insufficient')
+        ? consensus.rejectionReason : 'Insufficient valid responses to reach quorum';
+      return `${reason}.${causes.length ? ` Provider outcomes include ${causes.join(', ')}.` : ''}`;
+    }
+    if (consensus?.rejectionReason && consensus.rejectionReason !== 'Quorum cannot be reached' && consensus.rejectionReason !== 'No matching provider quorum') {
+      return consensus.rejectionReason;
+    }
+    if ((record.details?.groups.length ?? 0) > 1 && (!consensus || consensus.agreement === 'exact')) {
+      return 'Providers returned different responses; no group reached quorum.';
+    }
+    const outcomes = record.details?.outcomes ?? [];
+    if (outcomes.some((item) => item.failureKind === 'queue-full')) {
+      return 'Upstream concurrency queue was full for one or more providers.';
+    }
+    if (outcomes.some((item) => item.status === 'timed-out')) {
+      return 'One or more providers timed out.';
+    }
+    if (outcomes.some((item) => ['unavailable', 'http-error', 'rate-limited', 'invalid'].includes(item.status))) {
+      return 'One or more providers returned an error or invalid response.';
+    }
+    return consensus?.rejectionReason ?? 'The failure reason is unavailable in this historical record.';
+  }
+  protected baselineGroup(): number | null {
+    const diagnostics = this.diagnostics();
+    if (diagnostics && 'format' in diagnostics) {
+      return null;
+    }
+    const groups = this.diagnostics()?.endpoints.flatMap((item) => item.group === undefined ? [] : [item.group]) ?? [];
+    return groups.length ? Math.min(...groups) : null;
+  }
+  protected multipleResponseGroups(record: VerificationRecord): boolean {
+    const groups = this.diagnostics()?.endpoints.flatMap((item) => item.group === undefined ? [] : [item.group]) ?? [];
+    return (record.details?.groups.length ?? 0) > 1 || new Set(groups).size > 1;
+  }
+  protected contactedCount(record: VerificationRecord): number | null {
+    const outcomes = record.details?.outcomes;
+    if (!outcomes?.length || (record.executionMode !== 'single-provider-forwarded' && outcomes.length < record.totalProviders)) {
+      return null;
+    }
+    const diagnostics = this.diagnostics()?.endpoints;
+    const contacted = outcomes.map((outcome) => {
+      if (outcome.contacted !== undefined) {
+        return outcome.contacted;
+      }
+      const state = diagnostics?.find((item) => item.endpointId === outcome.endpointId)?.state;
+      return state ? state !== 'never-dispatched' : undefined;
+    });
+    return contacted.some((value) => value === undefined)
+      ? null
+      : contacted.filter(Boolean).length;
+  }
+  protected detailsProtocol(record: VerificationRecord): string {
+    return record.details?.restRequest ? 'HTTP response status' : 'JSON-RPC error';
+  }
   protected requestOutcome(record: VerificationRecord): string {
     if (record.executionMode === 'single-provider-forwarded') {
       return record.success
         ? 'Forwarded to one provider'
         : 'Forward failed (one provider)';
+    }
+    if (!record.success && record.details?.outcomes.length === record.totalProviders &&
+        record.totalProviders > 0 &&
+        record.details.outcomes.every((outcome) => outcome.failureKind === 'queue-full')) {
+      return 'Gateway overloaded';
     }
     if (record.outcome === 'rejected') {
       return 'Rejected';

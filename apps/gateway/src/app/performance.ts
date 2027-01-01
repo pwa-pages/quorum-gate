@@ -103,7 +103,7 @@ export function aggregatePerformance(
     if (
       filter.providerId &&
       !sample.providerTimings.some(
-        (provider) => provider.endpointId === filter.providerId,
+        (provider) => provider.endpointId === filter.providerId && provider.outcome !== 'not-dispatched',
       )
     ) {
       return false;
@@ -182,6 +182,9 @@ export function aggregatePerformance(
   >();
   for (const sample of recent) {
     for (const provider of sample.providerTimings) {
+      if (provider.outcome === 'not-dispatched') {
+        continue;
+      }
       const values =
         providers.get(provider.endpointId) ??
         Object.assign([], { name: provider.endpointName });

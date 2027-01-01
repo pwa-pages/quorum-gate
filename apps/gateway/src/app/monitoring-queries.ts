@@ -216,8 +216,10 @@ export class MonitoringQueries {
         records.set(event.record.id, event.record.timestamp);
       }
     }
-    for (const item of this.store.listFailureDiagnostics(listenerId, before)) {
-      records.set(item.recordId, item.timestamp);
+    for (const record of this.store.history(listenerId)) {
+      if (record.id < before && this.store.diagnostics(listenerId, record.id).status === 'available') {
+        records.set(record.id, record.timestamp);
+      }
     }
     return [...records]
       .sort(([a], [b]) => b - a)

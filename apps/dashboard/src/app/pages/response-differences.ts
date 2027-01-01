@@ -1,4 +1,5 @@
 import type { VerificationDiagnostics } from '@quorum-gate/shared-types';
+import { parseTree, type Node, type ParseError } from 'jsonc-parser';
 
 export interface ResponseDifference {
   group: number;
@@ -30,7 +31,7 @@ export function responseDifferences(
     };
   }
 
-  const groups = new Map<number, string>();
+  const groups = new Map<number, { text: string; root: Node }>();
   const allGroups = new Set<number>();
   for (const endpoint of diagnostics.endpoints) {
     if (endpoint.group === undefined) {
@@ -38,7 +39,14 @@ export function responseDifferences(
     }
     allGroups.add(endpoint.group);
     if (endpoint.normalized !== undefined && !groups.has(endpoint.group)) {
-      groups.set(endpoint.group, endpoint.normalized);
+      const errors: ParseError[] = [];
+      const root = parseTree(endpoint.normalized, errors, {
+        disallowComments: true,
+        allowTrailingComma: false,
+      });
+      if (root && !errors.length) {
+        groups.set(endpoint.group, { text: endpoint.normalized, root });
+      }
     }
   }
   const ordered = [...allGroups].sort((a, b) => a - b);
@@ -47,17 +55,17 @@ export function responseDifferences(
   let truncated = false;
   let visited = 0;
   const baseline = ordered[0];
-  const baselineText = baseline === undefined ? undefined : groups.get(baseline);
-  if (baselineText === undefined) {
+  const baselineDocument = baseline === undefined ? undefined : groups.get(baseline);
+  if (baselineDocument === undefined) {
     return { differences, truncated, unavailableGroups };
   }
   for (const group of ordered.slice(1)) {
-    const text = groups.get(group);
-    if (text === undefined) {
+    const document = groups.get(group);
+    if (document === undefined) {
       continue;
     }
-    const stack: Array<{ left: unknown; right: unknown; path: string }> = [
-      { left: JSON.parse(baselineText), right: JSON.parse(text), path: '$' },
+    const stack: Array<{ left: Node | undefined; right: Node | undefined; path: string }> = [
+      { left: baselineDocument.root, right: document.root, path: '$' },
     ];
     while (stack.length) {
       if (++visited > 10000 || differences.length >= 100) {
@@ -69,31 +77,46 @@ export function responseDifferences(
         break;
       }
       const { left, right, path } = current;
-      if (left === right) {
-        continue;
-      }
-      const bothArrays = Array.isArray(left) && Array.isArray(right);
-      const bothObjects = left !== null && right !== null &&
-        typeof left === 'object' && typeof right === 'object' &&
-        !Array.isArray(left) && !Array.isArray(right);
+      const bothArrays = left?.type === 'array' && right?.type === 'array';
+      const bothObjects = left?.type === 'object' && right?.type === 'object';
       if (bothArrays || bothObjects) {
-        const a = left as Record<string, unknown>;
-        const b = right as Record<string, unknown>;
-        const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().reverse();
+        const children = (node: Node): Map<string, Node> => {
+          if (node.type === 'array') {
+            return new Map((node.children ?? []).map((child, index) => [String(index), child]));
+          }
+          const properties = new Map<string, Node>();
+          for (const property of node.children ?? []) {
+            const [key, value] = property.children ?? [];
+            if (key && value) {
+              properties.set(String(key.value), value);
+            }
+          }
+          return properties;
+        };
+        const a = children(left);
+        const b = children(right);
+        const keys = [...new Set([...a.keys(), ...b.keys()])].sort().reverse();
         for (const key of keys) {
           stack.push({
-            left: Object.prototype.hasOwnProperty.call(a, key) ? a[key] : undefined,
-            right: Object.prototype.hasOwnProperty.call(b, key) ? b[key] : undefined,
+            left: a.get(key),
+            right: b.get(key),
             path: bothArrays ? `${path}[${key}]` : `${path}[${JSON.stringify(key)}]`,
           });
         }
       } else {
-        differences.push({
-          group,
-          path,
-          baseline: left === undefined ? '(missing)' : JSON.stringify(left),
-          value: right === undefined ? '(missing)' : JSON.stringify(right),
-        });
+        const value = (node: Node | undefined, text: string): string => {
+          if (!node) {
+            return '(missing)';
+          }
+          return node.type === 'string'
+            ? JSON.stringify(node.value)
+            : text.slice(node.offset, node.offset + node.length);
+        };
+        const baselineValue = value(left, baselineDocument.text);
+        const groupValue = value(right, document.text);
+        if (left?.type !== right?.type || baselineValue !== groupValue) {
+          differences.push({ group, path, baseline: baselineValue, value: groupValue });
+        }
       }
     }
     if (truncated) {

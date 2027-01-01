@@ -75,6 +75,87 @@ describe('periodic monitoring persistence', () => {
     jest.clearAllMocks();
   });
 
+  it('persists queue rejection details without adding a provider performance row', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, DEFAULT_CONFIG, logger);
+    try {
+      const base = event();
+      store.record(event({
+        outcome: 'failed',
+        providers: [{
+          ...base.providers[0], contacted: false, status: 'unavailable',
+          failureKind: 'queue-full', error: 'Upstream concurrency queue is full',
+        }],
+        details: { groups: [], outcomes: [{ endpointId: 'provider', status: 'unavailable' }] },
+      }));
+      expect(persistence.flush()).toBe(true);
+      expect(count(db, 'performance_provider_hourly')).toBe(0);
+      expect(count(db, 'performance_hourly')).toBe(1);
+      persistence.close();
+      const restored = new InMemoryMonitoringStore();
+      const next = new MonitoringPersistence(db, restored, DEFAULT_CONFIG, logger);
+      try {
+        expect(restored.history('listener')[0].details?.outcomes[0]).toMatchObject({
+          status: 'not-dispatched', failureKind: 'queue-full', contacted: false,
+        });
+      } finally {
+        next.close();
+      }
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
+  it('retains successful request JSON across persistence and restore within the diagnostic limit', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, DEFAULT_CONFIG, logger);
+    try {
+      const diagnostics = {
+        incomingRequest: '{"method":"test"}',
+        outgoingResponse: '{"result":9223372036854775807}',
+        endpoints: [{ endpointId: 'provider', state: 'completed' as const, original: '{"result":9223372036854775807}' }],
+      };
+      store.record(event({ diagnostics, diagnosticsEnabled: true }));
+      expect(store.diagnostics('listener', 1)).toEqual({ status: 'available', diagnostics });
+      expect(persistence.flush()).toBe(true);
+      persistence.close();
+      const restored = new InMemoryMonitoringStore();
+      const next = new MonitoringPersistence(db, restored, DEFAULT_CONFIG, logger);
+      try {
+        expect(restored.diagnostics('listener', 1)).toEqual({ status: 'available', diagnostics });
+      } finally {
+        next.close();
+      }
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
+  it('compacts diagnostics exceeding the configured storage limit', () => {
+    const db = new DatabaseSync(':memory:');
+    const store = new InMemoryMonitoringStore();
+    const persistence = new MonitoringPersistence(db, store, {
+      ...DEFAULT_CONFIG, diagnosticMaxBytes: 256,
+    }, logger);
+    try {
+      store.record(event({
+        diagnostics: { incomingRequest: JSON.stringify({ value: 'x'.repeat(500) }), endpoints: [] },
+        diagnosticsEnabled: true,
+      }));
+      expect(persistence.flush()).toBe(true);
+      const row = db.prepare('SELECT diagnostics_json AS json FROM monitoring_failure_diagnostics').get() as { json: string };
+      expect(Buffer.byteLength(row.json)).toBeLessThanOrEqual(256);
+      expect(JSON.parse(row.json)).toMatchObject({ format: 'quorumgate-compact-v1', payloadsOmitted: true });
+    } finally {
+      persistence.close();
+      db.close();
+    }
+  });
+
   it('flushes every 30 seconds, restores memory and does not write duplicates', () => {
     jest.useFakeTimers();
     const db = new DatabaseSync(':memory:');

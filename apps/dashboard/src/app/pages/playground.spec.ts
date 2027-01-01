@@ -2,14 +2,79 @@ import { fakeAsync, TestBed, tick } from '@angular/core/testing';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { of, Subject } from 'rxjs';
+import { ActivatedRoute, convertToParamMap } from '@angular/router';
 
 import { GatewayApi } from '../gateway-api';
+import { RunStore, type AnalysisRun } from '../run-store';
 import type {
   ExecutionResult,
   PlaygroundTestCase,
   ProductionTestResult,
 } from '../playground-session';
 import { Playground } from './playground';
+
+describe('playground split panels', () => {
+  it.each(['direct', 'production'] as const)('opens %s analysis in the page and keeps request editing separate', async (mode) => {
+    const cases: PlaygroundTestCase[] = ['a', 'b'].map((id) => ({
+      id, method: `method_${id}`, name: id, description: '', category: 'dynamic',
+      request: { jsonrpc: '2.0', id, method: `method_${id}` }, selected: true,
+    }));
+    const run: AnalysisRun = {
+      id: 'run', kind: mode, startedAt: '2026-01-01T00:00:00Z', complete: true,
+      total: 2, listener: { id: 'listener', name: 'Listener', slug: 'listener', blockchain: 'bsc' },
+      providers: [], quorum: 1, referenceHeight: null,
+      items: cases.map((testCase) => ({ testCase })),
+    };
+    const store = { list: jest.fn().mockResolvedValue([run]), get: jest.fn().mockResolvedValue(run) };
+    TestBed.configureTestingModule({
+      imports: [Playground],
+      providers: [
+        { provide: ActivatedRoute, useValue: { snapshot: { data: { mode }, paramMap: convertToParamMap({}), queryParamMap: convertToParamMap({}) } } },
+        { provide: RunStore, useValue: store },
+        { provide: GatewayApi, useValue: { listeners: () => of([]), developerPlaygroundStatus: () => of({ referenceHeightOffset: 300 }) } },
+      ],
+    });
+    const fixture = TestBed.createComponent(Playground);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    component.session.selectedListenerId.set('listener');
+    component.session.testCases.set(cases);
+    fixture.detectChanges();
+
+    (fixture.nativeElement.querySelector('.row-edit') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.detail-row')).toBeNull();
+    const textarea = fixture.nativeElement.querySelector('textarea[aria-label="Editable request"]') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+    textarea.value = JSON.stringify({ jsonrpc: '2.0', id: 'a', method: 'modified' });
+    textarea.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(cases[0].request.method).toBe('modified');
+
+    component.openRun('run', 'b');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('textarea')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.test-table')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('[aria-label="Run analysis"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.inspector-title').textContent).toContain('method_b');
+    expect(store.get).toHaveBeenCalledWith('run');
+    (fixture.nativeElement.querySelector('.run-requests button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.inspector-title').textContent).toContain('method_a');
+    component.openRun('run', 'b');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.inspector-title').textContent).toContain('method_b');
+    (fixture.nativeElement.querySelector('.detail-header button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[aria-label="Run analysis"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.test-table')).not.toBeNull();
+    fixture.destroy();
+  });
+});
 
 describe('playground discovery controls', () => {
   beforeEach(() => {
@@ -25,7 +90,9 @@ describe('playground discovery controls', () => {
 
   it('distinguishes differences and accepted or rejected consensus by color', () => {
     const style = document.createElement('style');
-    style.textContent = readFileSync(join(__dirname, 'playground.scss'), 'utf8');
+    style.textContent = ['playground.scss', 'playground-status.scss']
+      .map((file) => readFileSync(join(__dirname, file), 'utf8'))
+      .join('\n');
     document.head.appendChild(style);
     const table = document.createElement('table');
     table.className = 'test-table';
@@ -158,9 +225,10 @@ describe('playground discovery controls', () => {
         expect.objectContaining({ id: 'info' }),
       ],
     }));
+    Object.assign(component, { mode: 'production' });
     fixture.detectChanges();
     const productionButton = [...fixture.nativeElement.querySelectorAll('button')]
-      .find((button: HTMLButtonElement) => button.textContent?.trim() === 'Test Production all') as HTMLButtonElement;
+      .find((button: HTMLButtonElement) => button.textContent?.trim() === 'Test all') as HTMLButtonElement;
     expect(productionButton.disabled).toBe(false);
     productionButton.click();
     expect(production).toHaveBeenCalledWith(expect.objectContaining({
@@ -313,12 +381,6 @@ describe('playground discovery controls', () => {
       '.reference-control button',
     );
     expect(controls?.querySelector('.advanced-settings')).not.toBeNull();
-    expect(
-      controls?.querySelector('.reference-control .discovery-hint')
-        ?.textContent,
-    ).toContain(
-      'Click Discover & Generate Requests to make all tests available',
-    );
     expect(button?.disabled).toBe(true);
 
     const listener = element.querySelector<HTMLSelectElement>(
@@ -495,50 +557,22 @@ describe('playground consensus evaluation', () => {
       },
     };
     component.session.executionResults.set({ 'one:height': [result] });
-    component.toggleExpanded('height');
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Too few');
-    let comparison: HTMLElement | null = fixture.nativeElement.querySelector(
-      '.test-row .comparison-status',
-    );
-    let consensus: HTMLElement | null = fixture.nativeElement.querySelector(
-      '.test-row .consensus-status',
-    );
-    expect(comparison?.dataset['status']).toBe('json-differences');
-    expect(comparison?.dataset['consensus']).toBe('rejected');
-    expect(fixture.nativeElement.querySelector('.comparison-summary .comparison-status')?.dataset.consensus)
-      .toBe('rejected');
-    expect(consensus?.dataset['status']).toBe('rejected');
-    expect(
-      fixture.nativeElement.querySelector(
-        '.consensus-summary .consensus-status',
-      )?.dataset.status,
-    ).toBe('rejected');
+    const badge = () => ({
+      comparison: fixture.nativeElement.querySelector('.test-row .comparison-status') as HTMLElement,
+      consensus: fixture.nativeElement.querySelector('.test-row .consensus-status') as HTMLElement | null,
+    });
+    expect(badge().comparison.dataset['status']).toBe('json-differences');
+    expect(badge().comparison.dataset['consensus']).toBe('rejected');
+    expect(badge().consensus?.dataset['status']).toBe('rejected');
     component.session.evaluationQuorum.set(2);
     fixture.detectChanges();
     expect(component.visibleTestCases()).toHaveLength(2);
-    expect(fixture.nativeElement.textContent).toContain('Selected provider: b');
-    expect(fixture.nativeElement.textContent).toContain('response-b');
-    comparison = fixture.nativeElement.querySelector(
-      '.test-row .comparison-status',
-    );
-    consensus = fixture.nativeElement.querySelector(
-      '.test-row .consensus-status',
-    );
-    expect(comparison?.dataset['status']).toBe('json-differences');
-    expect(comparison?.dataset['consensus']).toBe('accepted');
-    expect(fixture.nativeElement.querySelector('.comparison-summary .comparison-status')?.dataset.consensus)
-      .toBe('accepted');
-    expect(consensus?.dataset['status']).toBe('accepted');
-    expect(
-      fixture.nativeElement.querySelector(
-        '.consensus-summary .consensus-status',
-      )?.dataset.status,
-    ).toBe('accepted');
+    expect(badge().comparison.dataset['consensus']).toBe('accepted');
+    expect(badge().consensus?.dataset['status']).toBe('accepted');
     component.session.evaluationQuorum.set(1);
     fixture.detectChanges();
-    comparison = fixture.nativeElement.querySelector('.test-row .comparison-status');
-    expect(comparison?.hasAttribute('data-consensus')).toBe(false);
+    expect(badge().comparison.hasAttribute('data-consensus')).toBe(false);
     component.session.evaluationQuorum.set(2);
     expect(execute).not.toHaveBeenCalled();
 

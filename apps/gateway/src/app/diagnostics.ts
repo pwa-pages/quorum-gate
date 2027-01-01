@@ -13,6 +13,7 @@ export interface ProviderOutcome {
   httpStatus?: number;
   rawBody?: string;
   error?: string;
+  failureKind?: 'queue-full' | 'dns' | 'connection';
   contacted?: boolean;
   status: 'valid' | 'invalid' | 'timed-out' | 'unavailable' | 'cancelled';
   startedAtMs?: number;
@@ -26,6 +27,38 @@ export interface ProviderOutcome {
 
 const DIAGNOSTIC_MAX_BYTES = 128 * 1024;
 
+/** Credential-bearing strings of an endpoint, including their URL-encoded forms. */
+export function endpointSecrets(
+  endpoint: ProviderOutcome['endpoint'],
+  minimumPathLength = 1,
+): string[] {
+  const auth = endpoint.authentication;
+  const url = new URL(endpoint.url);
+  const pathParts = url.pathname
+    .split('/')
+    .filter((part) => part.length >= minimumPathLength && part !== 'rpc');
+  const values = [
+    endpoint.url,
+    ...url.searchParams.values(),
+    ...pathParts,
+    ...pathParts.map((part) => new URLSearchParams(`v=${part}`).get('v')),
+    auth?.token,
+    auth?.username,
+    auth?.password,
+    auth?.username !== undefined && auth.password !== undefined
+      ? Buffer.from(`${auth.username}:${auth.password}`).toString('base64')
+      : undefined,
+  ].filter((value): value is string => Boolean(value));
+  const encoded = values.map((value) =>
+    new URLSearchParams([['v', value]]).toString().slice(2),
+  );
+  return [
+    ...values,
+    ...encoded,
+    ...encoded.map((value) => value.replace(/\+/g, '%20')),
+  ];
+}
+
 export function createDiagnostics(
   outcomes: ProviderOutcome[],
   groups: Array<{ endpointIds: string[] }>,
@@ -34,33 +67,7 @@ export function createDiagnostics(
   outgoingResponse?: string,
   consensus?: VerificationDetails['consensus'],
 ): VerificationDiagnostics {
-  const secrets = outcomes.flatMap(({ endpoint }) => {
-    const auth = endpoint.authentication;
-    const url = new URL(endpoint.url);
-    const pathParts = url.pathname
-      .split('/')
-      .filter((part) => part && part !== 'rpc');
-    const values = [
-      endpoint.url,
-      ...url.searchParams.values(),
-      ...pathParts,
-      ...pathParts.map((part) => new URLSearchParams(`v=${part}`).get('v')),
-      auth?.token,
-      auth?.username,
-      auth?.password,
-      auth?.username !== undefined && auth.password !== undefined
-        ? Buffer.from(`${auth.username}:${auth.password}`).toString('base64')
-        : undefined,
-    ].filter((value): value is string => Boolean(value));
-    const encoded = values.map((value) =>
-      new URLSearchParams([['v', value]]).toString().slice(2),
-    );
-    return [
-      ...values,
-      ...encoded,
-      ...encoded.map((value) => value.replace(/\+/g, '%20')),
-    ];
-  });
+  const secrets = outcomes.flatMap(({ endpoint }) => endpointSecrets(endpoint));
   const excludedPaths = [...new Set(rules.map((rule) => rule.path.join('.')))];
   const diagnostics: VerificationDiagnostics = {
     ...(consensus ? { consensus } : {}),

@@ -52,6 +52,59 @@ function event(overrides: Partial<MonitoringEvent> = {}): MonitoringEvent {
 }
 
 describe('in-memory monitoring store', () => {
+  it('records safe queue rejection causes without changing provider health or timeout counts', () => {
+    const store = new InMemoryMonitoringStore();
+    const rejected = {
+      ...provider('provider', 'unavailable'),
+      contacted: false,
+      httpStatus: undefined,
+      error: 'Upstream concurrency queue is full',
+      failureKind: 'queue-full' as const,
+    };
+    store.record(event({
+      outcome: 'failed',
+      providers: [rejected],
+      details: { groups: [], outcomes: [{ endpointId: 'provider', status: 'unavailable' }] },
+    }));
+    expect(store.history('listener')[0]).toMatchObject({
+      timedOutProviders: 0,
+      details: { outcomes: [{
+        status: 'not-dispatched', contacted: false, failureKind: 'queue-full',
+        error: 'Upstream concurrency queue is full',
+      }] },
+    });
+    expect(store.providerHealth('listener')).toEqual([]);
+    expect(store.performance('listener').samples[0].providerTimings[0].outcome).toBe('not-dispatched');
+    expect(store.performance('listener').byProvider).toEqual([]);
+  });
+
+  it('retains redacted mixed endpoint causes even when quorum succeeds', () => {
+    const store = new InMemoryMonitoringStore();
+    store.record(event({
+      providers: [
+        provider('good'),
+        { ...provider('limited', 'invalid'), httpStatus: 429, error: 'HTTP 429 at http://example.test/secret' },
+        { ...provider('queued', 'timed-out'), contacted: false, httpStatus: undefined, error: 'Upstream request timed out' },
+      ],
+      details: {
+        groups: [{ endpointIds: ['good'], count: 1 }],
+        outcomes: [
+          { endpointId: 'good', status: 'matching' },
+          { endpointId: 'limited', status: 'invalid' },
+          { endpointId: 'queued', status: 'timed-out' },
+        ],
+      },
+    }));
+    const record = store.history('listener')[0];
+    expect(record.timedOutProviders).toBe(0);
+    expect(record.details?.outcomes).toMatchObject([
+      { status: 'matching', contacted: true },
+      { status: 'rate-limited', contacted: true, httpStatus: 429, error: 'HTTP 429 at [endpoint URL]' },
+      { status: 'not-dispatched', contacted: false, error: 'Upstream request timed out' },
+    ]);
+    expect(JSON.stringify(record)).not.toContain('example.test');
+    expect(store.providerHealth('listener').map((item) => item.endpointId).sort()).toEqual(['good', 'limited']);
+  });
   it('bounds stored REST URLs and marks truncated values', () => {
     const url = '/rest/[redacted]/' + '1'.repeat(MONITORING_LIMITS.requestUrlLength);
     const details = boundedDetails({

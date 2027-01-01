@@ -1,5 +1,11 @@
 import { performance } from 'node:perf_hooks';
 
+export class UpstreamQueueFullError extends Error {
+  constructor() {
+    super('Upstream concurrency queue is full');
+  }
+}
+
 export class UpstreamSemaphore {
   private active = 0;
   private readonly groups = new Map<
@@ -36,7 +42,7 @@ export class UpstreamSemaphore {
     } else {
       if (this.queued >= this.maximumQueued) {
         this.queueRejected++;
-        throw new Error('Upstream concurrency queue is full');
+        throw new UpstreamQueueFullError();
       }
       const queuedAt = performance.now();
       await new Promise<void>((resolve, reject) => {

@@ -1,0 +1,185 @@
+@let result_ = result();
+@let production_ = production();
+@let evaluation_ = evaluation();
+<div class="inspector-header">
+  <p class="inspector-title">
+    <strong>{{ item().testCase.method }}</strong> <span class="muted">{{ item().testCase.description || item().testCase.name }}</span>
+  </p>
+</div>
+
+<div class="facts comparison-summary" aria-label="Execution summary">
+  @if (production_) {
+    <span>Result <strong class="result-status" [attr.data-status]="production_.status">{{ production_.status }}</strong></span>
+    <span>HTTP <strong>{{ production_.httpStatus ?? '—' }}</strong></span>
+    <span>Duration <strong>{{ formatDuration(production_.durationMs) }}</strong></span>
+    <span>Quorum <strong>{{ production_.listener.quorum }} of {{ production_.listener.enabledProviderCount }}</strong></span>
+    <span>Timeout <strong>{{ production_.listener.timeoutMs }} ms</strong></span>
+    <span>Executed <strong>{{ production_.executionTimestamp }}</strong></span>
+  } @else if (result_) {
+    <span>Status <strong class="result-status comparison-status" [attr.data-status]="result_.status" [attr.data-consensus]="evaluation_?.status === 'evaluated' ? evaluation_.state : null">{{ comparisonLabel(result_.status) }}</strong></span>
+    <span>Successful <strong>{{ result_.successfulResponseCount }} / {{ result_.selectedProviderCount }}</strong></span>
+    <span>Agreement groups <strong>{{ groups().length }}</strong></span>
+    <span>Remaining differences <strong>{{ result_.normalizedDifferences.truncated ? '≥ ' : '' }}{{ result_.normalizedDifferences.differences.length }}</strong></span>
+    <span>Consensus
+      @if (evaluation_?.status === 'evaluated') {
+        <strong class="result-status consensus-status" [attr.data-status]="evaluation_.state">{{ evaluation_.state }}</strong>
+      } @else {
+        <strong [title]="evaluation_?.status === 'invalid-quorum' || evaluation_?.status === 'error' ? evaluation_.reason : ''">{{ evaluation_?.status === 'not-implemented' ? 'not implemented' : evaluation_?.status === 'invalid-quorum' ? 'invalid quorum' : 'unavailable' }}</strong>
+      }
+    </span>
+  }
+</div>
+@if (result_?.error; as error) {<p class="bad">{{ error.message }}</p>}
+
+<div class="inspector-tabs" role="tablist">
+  @for (entry of tabs(); track entry.id) {
+    <button type="button" role="tab" [id]="'tab-' + entry.id" [attr.aria-selected]="tab() === entry.id" [tabindex]="tab() === entry.id ? 0 : -1" (click)="tab.set(entry.id)" (keydown)="moveTab($event)">{{ entry.label }}</button>
+  }
+</div>
+
+<div class="tab-panel" role="tabpanel" [attr.aria-labelledby]="'tab-' + tab()">
+  @switch (tab()) {
+    @case ('request') {
+      <section class="executed-request">
+        @if (production_) {
+          <h4>Executed request <code>{{ productionRequestLine(production_) }}</code></h4>
+          <div class="facts">
+            <button type="button" class="link" (click)="copyRequest(production_.request)">Copy executed request</button>
+          </div>
+          <app-playground-json-viewer [text]="json(production_.request)" />
+        } @else if (result_) {
+          <h4>Executed request</h4>
+          <dl class="facts-grid">
+            @if (rest()) {
+              <dt>HTTP method</dt><dd>{{ httpMethod(result_.request.method) }}</dd>
+              <dt>Operation path</dt><dd><code>{{ operationPath(result_.request.method) }}</code></dd>
+              <dt>Path parameters</dt><dd>@for (pair of entries(result_.request.pathParameters); track pair[0]) {<code>{{ pair[0] }}={{ pair[1] }}</code> } @empty {None}</dd>
+              <dt>Query parameters</dt><dd>@for (pair of entries(result_.request.queryParameters); track pair[0]) {<code>{{ pair[0] }}={{ pair[1] }}</code> } @empty {None}</dd>
+              <dt>Request body</dt><dd>@if (result_.request.body !== undefined) {<pre>{{ result_.request.body }}</pre>} @else {None}</dd>
+              <dt title="Relative to each provider base URL">Request path</dt><dd><code>{{ result_.executedPath ?? 'Not dispatched' }}</code></dd>
+            } @else {
+              <dt>RPC method</dt><dd><code>{{ result_.request.method }}</code></dd>
+              <dt>Parameters</dt><dd><code>{{ json(result_.request.params ?? []) }}</code></dd>
+            }
+          </dl>
+          <div class="facts">
+            <button type="button" class="link" (click)="copyRequest(result_.request)">Copy executed request</button>
+            <button type="button" class="link" (click)="copyCurl(result_.request)">Copy executed curl</button>
+          </div>
+          <app-playground-json-viewer [text]="json(result_.request)" />
+        }
+      </section>
+    }
+    @case ('responses') {
+      <app-playground-responses [rows]="rows()" [providerId]="providerId()" [focusPath]="focusPath()" [filePrefix]="item().testCase.id" (providerSelected)="selectProvider($event)" />
+      @if (production_ && !production_.analysis) {<p class="muted">Provider analysis is unavailable for this production test.</p>}
+    }
+    @case ('differences') {
+      @if (result_) {
+        <app-playground-differences [result]="result_" (openResponse)="showResponse($event.providerId, $event.path)" />
+      }
+    }
+    @case ('consensus') {
+      <section class="consensus-summary">
+        @if (production_; as test) {
+          @if (test.analysis?.consensus; as consensus) {
+            <dl class="facts-grid">
+              <dt>Decision</dt><dd><strong>{{ consensus.decision }}</strong></dd>
+              <dt>Strategy</dt><dd>{{ consensus.strategy }}</dd>
+              <dt>Required quorum</dt><dd>{{ consensus.requiredQuorum }} of {{ test.listener.enabledProviderCount }}</dd>
+              <dt>Valid responses</dt><dd>{{ consensus.validResponses }}</dd>
+              @if (consensus.selectedEndpoint) {
+                <dt>Selected provider</dt>
+                <dd class="selected-provider">{{ name(consensus.selectedEndpoint) }}
+                  <button type="button" class="link" (click)="showResponse(consensus.selectedEndpoint)">View response</button></dd>
+              }
+              @if (consensus.rejectionReason) {<dt>Rejection reason</dt><dd>{{ consensus.rejectionReason }}</dd>}
+            </dl>
+            <h4>Agreement groups</h4>
+            @for (group of test.analysis!.groups; track $index) {
+              <div class="agreement-group"><span class="tag">{{ groupLabel($index) }}</span> {{ group.count }}× {{ names(group.endpointIds) }}</div>
+            } @empty {
+              <p class="muted">No comparable responses.</p>
+            }
+            @if (consensus.diagnostics; as diagnostics) {
+              <details><summary>Strategy diagnostics</summary>
+                <app-playground-json-viewer [text]="json(diagnostics)" />
+              </details>
+            }
+          } @else {
+            <p class="muted">Consensus analysis is unavailable for this production test.</p>
+          }
+        } @else if (result_) {
+          @if (evaluation_?.status === 'evaluated') {
+            <dl class="facts-grid">
+              <dt>Decision</dt><dd><strong class="result-status consensus-status" [attr.data-status]="evaluation_.state">{{ evaluation_.state }}</strong></dd>
+              <dt>Strategy</dt><dd>{{ evaluation_.strategy }} · {{ evaluation_.agreement === 'exact' ? 'structural agreement of complete responses' : 'specialized selection; complete responses are not verified' }}</dd>
+              <dt>Required quorum</dt><dd>{{ evaluation_.quorum }} of {{ result_.selectedProviderCount }}</dd>
+              <dt>Valid responses</dt><dd>{{ evaluation_.validResponses }}</dd>
+              @if (evaluation_.state === 'accepted' && evaluation_.endpointId) {
+                <dt>Selected provider</dt>
+                <dd class="selected-provider">{{ name(evaluation_.endpointId) }}
+                  <button type="button" class="link" (click)="showResponse(evaluation_.endpointId)">View response</button></dd>
+              } @else if (evaluation_.reason) {
+                <dt>Rejection reason</dt><dd>{{ evaluation_.reason }}</dd>
+              }
+            </dl>
+          } @else if (evaluation_?.status === 'not-implemented') {
+            <p>Consensus is not implemented for this method.</p>
+          } @else {
+            <p class="bad">{{ evaluation_?.status === 'invalid-quorum' || evaluation_?.status === 'error' ? evaluation_.reason : 'Not evaluated' }}</p>
+          }
+
+          @if (evaluation_?.status === 'evaluated' && evaluation_.agreement === 'support') {
+            @if (evaluation_.diagnostics; as diagnostics) {
+              @if (diagnostics['reportedHeights']) {
+                <p class="muted">Height-based selection only. Deficits are reference height minus reported height; negative values are ahead. Other fields are not quorum-verified, and excluded providers are not necessarily unhealthy.</p>
+                <p class="facts">
+                  <span>Reference height <strong>{{ diagnostics['referenceHeight'] ?? '—' }}</strong></span>
+                  <span>Minimum acceptable <strong>{{ diagnostics['minimumAcceptableHeight'] ?? '—' }}</strong></span>
+                  <span>Tolerance <strong>{{ diagnostics['heightTolerance'] ?? '—' }}</strong></span>
+                  <span>Selected height <strong>{{ diagnostics['selectedHeight'] ?? '—' }}</strong></span>
+                </p>
+                <table class="compact-table">
+                  <thead><tr><th>Provider</th><th>Reported height</th><th>Deficit</th><th>Role</th></tr></thead>
+                  <tbody>
+                    @for (row of heightRows(diagnostics); track row.id) {
+                      <tr><td>{{ name(row.id) }}</td><td>{{ row.height }}</td><td>{{ row.deficit }}</td><td>{{ row.role }}</td></tr>
+                    }
+                  </tbody>
+                </table>
+              } @else {
+                <p class="muted">Specialized strategy; support does not imply identical responses.</p>
+                <p>Supporting providers: {{ names(evaluation_.supportingEndpoints) || 'None' }}</p>
+              }
+              <details><summary>Strategy diagnostics</summary>
+                <app-playground-json-viewer [text]="json(diagnostics)" />
+              </details>
+            }
+          }
+
+          <h4>{{ evaluation_?.status === 'evaluated' && evaluation_.agreement === 'support' ? 'Structural agreement (informational)' : 'Agreement groups' }}</h4>
+          @for (group of groups(); track $index) {
+            <div class="agreement-group">
+              <span class="tag">{{ groupLabel($index) }}</span> {{ group.length }}× {{ names(group) }}
+              @if (evaluation_?.status === 'evaluated' && evaluation_.agreement === 'exact' && evaluation_.state === 'accepted' && group.includes(evaluation_.endpointId ?? '')) {<span class="tag" data-kind="quorum">meets quorum</span>}
+            </div>
+          } @empty {
+            <p class="muted">No comparable responses.</p>
+          }
+
+          @if (decisions().length) {
+            <h4>Alternative quorum evaluations</h4>
+            <div class="facts">
+              @for (decision of decisions(); track decision.quorum) {
+                <button type="button" class="button small secondary" [class.active]="decision.quorum === quorum()" [attr.aria-pressed]="decision.quorum === quorum()" (click)="quorum.set(decision.quorum)">
+                  {{ decision.quorum }}: {{ decision.state }}
+                </button>
+              }
+            </div>
+          }
+        }
+      </section>
+    }
+  }
+</div>

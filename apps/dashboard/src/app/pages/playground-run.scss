@@ -1,0 +1,11 @@
+.playground-run { display: grid; gap: 10px; }
+.playground-run h2 { margin: 0; }
+.run-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 4px 0 0; font-size: 12px; }
+.run-id { color: #647585; }
+.run-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: start; }
+.run-layout.single { grid-template-columns: minmax(0, 1fr); }
+.run-requests { display: grid; max-height: 75vh; overflow: auto; padding: 4px; }
+.run-requests button { display: grid; border: 0; border-bottom: 1px solid #d8dfe5; background: none; padding: 6px; text-align: left; cursor: pointer; font-size: 12px; overflow-wrap: anywhere; }
+.run-requests button.active { background: #eaf2f9; }
+.run-detail { padding: 10px; }
+@media (max-width: 700px) { .run-layout { grid-template-columns: minmax(0, 1fr); } }

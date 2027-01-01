@@ -27,6 +27,28 @@ describe('response group differences', () => {
     expect(result.truncated).toBe(true);
   });
 
+  it('preserves large numeric values and reports malformed groups as unavailable', () => {
+    const result = responseDifferences({ endpoints: [
+      { endpointId: 'a', state: 'completed', group: 1, normalized: '{"height":9223372036854775807}' },
+      { endpointId: 'b', state: 'completed', group: 2, normalized: '{"height":9223372036854775808}' },
+      { endpointId: 'c', state: 'completed', group: 3, normalized: '{broken' },
+    ] });
+    expect(result.differences).toEqual([
+      { group: 2, path: '$["height"]', baseline: '9223372036854775807', value: '9223372036854775808' },
+    ]);
+    expect(result.unavailableGroups).toEqual([3]);
+  });
+
+  it('does not silently substitute a different baseline when its payload is unavailable', () => {
+    const result = responseDifferences({ endpoints: [
+      { endpointId: 'a', state: 'completed', group: 1 },
+      { endpointId: 'b', state: 'completed', group: 2, normalized: '{"value":1}' },
+      { endpointId: 'c', state: 'completed', group: 3, normalized: '{"value":2}' },
+    ] });
+    expect(result.differences).toEqual([]);
+    expect(result.unavailableGroups).toEqual([1]);
+  });
+
   it('displays precomputed compact differences without requiring legacy payloads', () => {
     const result = responseDifferences({
       format: 'quorumgate-compact-v1',

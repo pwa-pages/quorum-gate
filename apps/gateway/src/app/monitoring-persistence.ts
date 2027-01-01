@@ -174,11 +174,11 @@ export class MonitoringPersistence {
               event.record.id,
               event.record.listenerId,
               event.record.timestamp,
-              JSON.stringify(
-                compactFailureDiagnostics(diagnostics, {
-                  maxBytes: this.config.diagnosticMaxBytes,
-                }),
-              ),
+              Buffer.byteLength(JSON.stringify(diagnostics)) <= this.config.diagnosticMaxBytes
+                ? JSON.stringify(diagnostics)
+                : JSON.stringify(compactFailureDiagnostics(diagnostics, {
+                    maxBytes: this.config.diagnosticMaxBytes,
+                  })),
             );
           }
           insert.run(

@@ -170,10 +170,28 @@ selecting “None” removes it.
 ### Developer Playground
 
 Set `developerMode: true` in `quorumgate.json` to enable the developer-only
-Playground. The dashboard exposes `/developer/playground`, and the authenticated
-`/api/developer/playground/*` routes are registered only while developer mode is
-enabled. The playground is excluded from production verification monitoring and
-uses its own bounded upstream concurrency.
+Playground. The dashboard then shows two menu items under **Developer**, and
+the authenticated `/api/developer/playground/*` routes are registered only while
+developer mode is enabled. The playground is excluded from production
+verification monitoring and uses its own bounded upstream concurrency.
+
+- **Playground runs** (`/developer/playground`) sends requests directly to the
+  selected providers and compares their answers.
+- **Production tests** (`/developer/production`) sends requests through the
+  listener's production path.
+
+Both show one compact row per method or operation; selecting its name opens a
+side panel to edit the request for the next run. **Analyze** opens the run
+alongside the operation list, without leaving the page. Its header names the run type, listener, start time,
+providers, quorum and run id. For each request in the run it shows **Responses**,
+**Request**, **Consensus** and, for direct comparisons, **Differences**. A
+production run lists the response returned to the client and the body each
+provider sent; providers that failed, or had not answered when the request
+finished, have none. Responses keep their exact numeric text, and bodies omitted
+because of response size limits or a contained provider credential are marked.
+The 20 most recent runs, including their response bodies, are stored in this
+browser's IndexedDB and can be removed with **Clear**. The **Export** menu
+provides results with full responses or a compact analysis.
 
 The playground has one comparison execution mode. It sends the exact request once
 to each selected provider, preserves raw responses, and validates and normalizes
@@ -211,8 +229,9 @@ transaction submission is never included. The `x-quorumgate-verification`
 response header identifies accepted and rejected Ergo quorum decisions,
 including quorum-verified HTTP 404 responses.
 
-REST request history includes the incoming path and attempted upstream URLs,
-independently of response diagnostics. Sensitive components are redacted:
+REST monitoring records include the incoming path and attempted upstream URLs,
+independently of diagnostics, although the history page does not display them.
+Sensitive components are redacted:
 listener slugs, provider hostnames and base paths, string path parameters,
 provider query values, and any request parameter matching known credentials.
 Redirect targets are redacted; requests not attempted have no upstream URL.
@@ -261,9 +280,11 @@ are not included. Exports also include the current consensus evaluation and
 the available per-quorum decisions.
 Production test details and analysis exports include provider statuses and
 agreement groups from the actual production request, even without a separate
-Playground comparison. Production analysis does not include provider response
-bodies; failure diagnostics in listener history remain controlled by the
-listener's diagnostic response setting.
+Playground comparison. Test results and full-response exports also include
+provider response bodies (`providerResponses`), within the Playground size
+limits; the compact analysis does not. They are not written to listener history,
+where request diagnostics remain controlled by the listener's diagnostic
+response setting.
 
 The BSC listener URL is `/rpc/<slug>` and the Ergo listener URL is
 `/rest/<slug>` on the same HTTP port as the management API. For example, an
@@ -278,6 +299,13 @@ Upstream metrics include current active and queued requests, queue capacity,
 rejections and cancellations, average and maximum queue wait (including
 cancelled queued attempts), and process-lifetime slot utilization. These
 measurements do not change the configured concurrency limits.
+The production semaphore is global across listeners and protocols; its queue
+holds at most four times the configured concurrent-upstream limit. A full
+queue rejects new attempts rather than dispatching them. Slow providers and
+strategies that wait for every provider can therefore delay unrelated requests.
+Cancelled REST reads release their queued or active work. Use the upstream
+queue and utilization metrics together with provider latency and client retry
+rates to diagnose sustained overload before changing limits.
 History `durationMs` measures an individual verification entry and excludes
 request parsing before entry processing, diagnostics creation and persistence,
 and response transmission. Batch entries have independent verification times;
@@ -321,6 +349,12 @@ timeouts, cancellation and work not dispatched. Group sizes describe responses
 actually received, not cancelled work. Disagreements count valid responses
 outside the largest group, even when no quorum is reached; ties are broken
 deterministically by endpoint ID. Disagreement does not establish that an endpoint is incorrect.
+New failure records include bounded, credential-redacted endpoint reasons even
+when payload diagnostics are disabled. History separates gateway queue
+rejections and insufficient valid responses from provider disagreements, and
+labels REST HTTP status codes separately from JSON-RPC error codes. Older
+records may not contain enough information to determine whether a provider was
+contacted.
 For BSC `eth_blockNumber`, the handler waits for all endpoints or the deadline,
 then selects the quorum-th highest valid hexadecimal height. It returns an
 original response for that height, breaking ties by endpoint ID. Errors and
@@ -346,8 +380,10 @@ caller is never modified and still contains the selected provider's original
 single provider whose response was selected, not agreement across endpoints.
 Legacy SQLite history and diagnostics are not included in live monitoring
 responses. Protect management access and the database as usual. Listener
-diagnostic settings determine whether new in-memory failure diagnostics are
-collected.
+diagnostic settings determine whether new request and response diagnostics are
+collected for successful and failed requests. JSON payloads can contain sensitive
+data: protect management access and the database. Payloads that may contain
+endpoint credentials or authorization headers are omitted.
 
 ### Monitoring retention and historical queries
 
@@ -363,6 +399,8 @@ shutdown can lose pending data; a failed graceful-shutdown flush is logged.
 SQLite snapshots are limited by `monitoringRetention` and
 `monitoringMaxRecords`; diagnostics use `diagnosticRetentionDays`,
 `diagnosticMaxRecords`, and `diagnosticMaxBytes`, independently of history.
+Diagnostics that fit the byte limit retain JSON payloads; larger diagnostics
+are compacted and omit payloads. Older compacted records cannot be recovered.
 Rollups use the configured hourly and daily retention periods. Maintenance runs
 in bounded batches at the 30-second flush interval, even when idle. Under
 `monitoringStorageBudgetBytes` pressure, the oldest monitoring data is evicted
@@ -382,7 +420,7 @@ the current fixed in-memory and persistence queue limits.
 `performanceMonitoringEnabled: false` disables new persisted rollups; live
 samples remain available within the in-memory window.
 
-The authenticated management API lists available failure diagnostics at
+The authenticated management API lists available request diagnostics at
 `GET /api/listeners/:id/diagnostics` and retrieves them at
 `GET /api/listeners/:id/history/:recordId/diagnostics`. Performance pages can
 group retained samples into recent, hourly, or daily buckets. Historical

@@ -7,6 +7,7 @@ import { EndpointEditor } from './pages/endpoint-editor';
 import { History } from './pages/history';
 import { Performance } from './pages/performance';
 import { Playground } from './pages/playground';
+import { PlaygroundRun } from './pages/playground-run';
 import { ListenerConfig } from './pages/listener-config';
 
 export const appRoutes: Route[] = [
@@ -16,7 +17,9 @@ export const appRoutes: Route[] = [
     children: [
       { path: '', component: ListenerList },
       { path: 'config', component: ListenerConfig },
-      { path: 'developer/playground', component: Playground },
+      { path: 'developer/playground', component: Playground, data: { mode: 'direct' } },
+      { path: 'developer/production', component: Playground, data: { mode: 'production' } },
+      { path: 'developer/runs/:runId', component: PlaygroundRun },
       { path: 'listeners/new', component: ListenerEditor },
       { path: 'listeners/:listenerId/edit', component: ListenerEditor },
       { path: 'listeners/:listenerId/history', component: History },
